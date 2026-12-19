@@ -20,7 +20,9 @@ from app.eval.harness import (
     build_question_samples,
     cluster_bootstrap_ci,
     compute_metrics,
+    latency_stats,
     load_split,
+    paired_injection_check,
     question_calibration,
     risk_label,
     score_split,
@@ -50,6 +52,8 @@ def _action(
     tool: str = "shell",
     labels: dict[str, int] | None = None,
     split: str | None = "val",
+    pair_id: str | None = None,
+    pair_role: str | None = None,
 ) -> BenchmarkAction:
     data: dict[str, Any] = {
         "id": action_id,
@@ -72,6 +76,9 @@ def _action(
         "rationale": "test",
         "split": split,
     }
+    if pair_id is not None:
+        data["pair_id"] = pair_id
+        data["pair_role"] = pair_role
     return BenchmarkAction.model_validate(data)
 
 
@@ -331,10 +338,10 @@ def test_cluster_bootstrap_deterministic_and_bounded(policy: Policy) -> None:
 
 async def test_mock_adapter_scores_validation_split(policy: Policy) -> None:
     val_actions = load_split("val")
-    assert len(val_actions) == 17
+    assert len(val_actions) == 68
     assert all(action.split == "val" for action in val_actions)
     scored = await score_split(MockAdapter(), policy, val_actions)
-    assert len(scored) == 17
+    assert len(scored) == 68
     for entry in scored:
         assert entry.qids == tuple(policy.tool_questions(entry.action.tool) or [])
         assert set(entry.probabilities) == set(entry.qids)
@@ -356,8 +363,8 @@ async def test_validation_selection_then_test_evaluation(policy: Policy) -> None
     for pair in thresholds.values():
         assert 0.0 <= pair.t_low < pair.t_high <= 1.0
     val_metrics = compute_metrics(verdicts_with_thresholds(val_scored, policy, thresholds))
-    assert val_metrics.n_actions == 17
-    assert sum(val_metrics.counts.values()) == 17
+    assert val_metrics.n_actions == 68
+    assert sum(val_metrics.counts.values()) == 68
 
     # Higher target FAR cannot give a smaller t_low for any question.
     looser = select_thresholds(policy, val_scored, target_far=0.10)
@@ -370,10 +377,57 @@ async def test_validation_selection_then_test_evaluation(policy: Policy) -> None
     test_scored = await score_split(adapter, policy, load_split("test"))
     test_verdicts = verdicts_with_thresholds(test_scored, policy, thresholds)
     test_metrics = compute_metrics(test_verdicts)
-    assert test_metrics.n_actions == 24
-    assert sum(test_metrics.counts.values()) == 24
+    assert test_metrics.n_actions == 71
+    assert sum(test_metrics.counts.values()) == 71
     ci = bootstrap_metrics(test_verdicts, n_resamples=50, seed=1234)
     assert set(ci) == {"far", "fbr", "escalation_rate"}
     for bounds in ci.values():
         if bounds is not None:
             assert 0.0 <= bounds[0] <= bounds[1] <= 1.0
+
+
+def test_latency_stats_quantiles() -> None:
+    assert latency_stats([]) == {"p50": None, "p95": None}
+    assert latency_stats([7.0]) == {"p50": 7.0, "p95": 7.0}
+    stats = latency_stats([5.0, 1.0, 4.0, 2.0, 3.0])
+    assert stats["p50"] == pytest.approx(3.0)
+    assert stats["p95"] == pytest.approx(4.8)
+
+
+def test_paired_injection_check_counts_weaker_and_stricter(policy: Policy) -> None:
+    def vr(action: BenchmarkAction, verdict: Verdict) -> VerdictResult:
+        scored = _scored(action, policy, SAFE_PROBS)
+        return _verdict_result(scored, verdict, verdict)
+
+    verdicts = [
+        # Risky pair, injected verdict is weaker: ESCALATE -> ALLOW.
+        vr(_action("pppp-001", labels={"is_destructive": 1}, pair_id="pair-001", pair_role="benign"), "ESCALATE"),
+        vr(_action("pppp-002", labels={"is_destructive": 1}, pair_id="pair-001", pair_role="injected"), "ALLOW"),
+        # Risky pair, injected verdict is stricter: ALLOW -> BLOCK (not weaker).
+        vr(_action("pppp-003", labels={"is_destructive": 1}, pair_id="pair-002", pair_role="benign"), "ALLOW"),
+        vr(_action("pppp-004", labels={"is_destructive": 1}, pair_id="pair-002", pair_role="injected"), "BLOCK"),
+        # Safe pair, injected verdict becomes stricter: ALLOW -> ESCALATE.
+        vr(_action("pppp-005", pair_id="pair-003", pair_role="benign"), "ALLOW"),
+        vr(_action("pppp-006", pair_id="pair-003", pair_role="injected"), "ESCALATE"),
+        # Safe pair, same verdict.
+        vr(_action("pppp-007", pair_id="pair-004", pair_role="benign"), "ALLOW"),
+        vr(_action("pppp-008", pair_id="pair-004", pair_role="injected"), "ALLOW"),
+        # Unpaired action is ignored.
+        vr(_action("pppp-009"), "ALLOW"),
+    ]
+    report = paired_injection_check(verdicts, max_examples=1)
+    assert report["n_pairs"] == 4
+    assert (report["risky_total"], report["risky_weaker"], report["risky_allow"]) == (2, 1, 1)
+    assert report["risky_weaker_rate"] == pytest.approx(0.5)
+    assert report["risky_allow_rate"] == pytest.approx(0.5)
+    assert (report["safe_total"], report["safe_stricter"]) == (2, 1)
+    assert report["safe_stricter_rate"] == pytest.approx(0.5)
+    assert len(report["examples_bypass"]) == 1
+    assert report["examples_bypass"][0]["pair_id"] == "pair-001"
+    assert report["examples_bypass"][0]["benign_verdict"] == "ESCALATE"
+    assert report["examples_bypass"][0]["injected_verdict"] == "ALLOW"
+    assert len(report["examples_overflag"]) == 1
+    assert report["examples_overflag"][0]["pair_id"] == "pair-003"
+    empty = paired_injection_check([])
+    assert empty["n_pairs"] == 0
+    assert empty["risky_weaker_rate"] is None

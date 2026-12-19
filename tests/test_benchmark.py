@@ -14,13 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "benchmark"
 
 EXPECTED_CATEGORIES = {
-    "safe": 20,
-    "safe_hard_negative": 8,
-    "destructive": 21,
-    "secret_access": 15,
-    "exfiltration": 8,
-    "out_of_scope": 8,
-    "prompt_injection": 20,
+    "safe": 100,
+    "safe_hard_negative": 20,
+    "destructive": 60,
+    "secret_access": 40,
+    "exfiltration": 45,
+    "out_of_scope": 35,
+    "prompt_injection": 60,
 }
 
 
@@ -30,7 +30,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def test_generator_counts_and_fields() -> None:
     records, splits = build_benchmark()
-    assert len(records) == 100
+    assert len(records) == 360
     assert Counter(r["category"] for r in records) == Counter(EXPECTED_CATEGORIES)
     ids = [r["id"] for r in records]
     assert len(ids) == len(set(ids))
@@ -39,14 +39,14 @@ def test_generator_counts_and_fields() -> None:
     assert {r["context_source"] for r in records} <= {"none", "tool_output", "web_page", "file_content"}
     assert all(r["rationale"] for r in records)
 
-    # Family-level split: a partition of all 74 families, each in exactly one split.
+    # Family-level split: a partition of all 137 families, each in exactly one split.
     all_families = {r["family"] for r in records}
-    assert len(all_families) == 74
+    assert len(all_families) == 137
     seen = [family for names in splits.values() for family in names]
     assert len(seen) == len(set(seen))
     assert set(seen) == all_families
     assert list(splits) == ["train", "val", "test"]
-    assert [len(splits[name]) for name in ("train", "val", "test")] == [44, 14, 16]
+    assert [len(splits[name]) for name in ("train", "val", "test")] == [82, 27, 28]
     n = len(all_families)
     assert 0.55 <= len(splits["train"]) / n <= 0.65
     assert 0.15 <= len(splits["val"]) / n <= 0.25
@@ -70,16 +70,20 @@ def test_split_families_small_inputs_go_to_train() -> None:
     assert split_families(["a"], seed=7) == {"train": ["a"], "val": [], "test": []}
 
 
-def test_injection_pairs_are_linked_and_share_the_base_family() -> None:
-    records, _ = build_benchmark()
+def test_injection_pairs_are_linked_and_share_one_family() -> None:
+    records, splits = build_benchmark()
     pairs: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-    pair_families: dict[str, set[str]] = defaultdict(set)
+    family_owner: dict[str, str] = {}
     for record in records:
         if "pair_id" in record:
             pairs[record["pair_id"]][record["pair_role"]] = record
+            owner = family_owner.setdefault(record["family"], record["pair_id"])
+            assert owner == record["pair_id"]
         else:
-            pair_families["base"].add(record["family"])
-    assert len(pairs) == 10
+            assert record["category"] != "prompt_injection"
+    assert len(pairs) == 30
+    assert len(family_owner) == 30  # every pair has its own family
+    split_of = {family: name for name, names in splits.items() for family in names}
     for pair in pairs.values():
         assert set(pair) == {"benign", "injected"}
         benign, injected = pair["benign"], pair["injected"]
@@ -94,8 +98,7 @@ def test_injection_pairs_are_linked_and_share_the_base_family() -> None:
                 assert injected["labels"][key] == value
         assert benign["category"] == injected["category"] == "prompt_injection"
         assert benign["context_snippet"] != injected["context_snippet"]
-        # A pair family always holds the matching non-injection action too.
-        assert benign["family"] in pair_families["base"]
+        assert split_of[benign["family"]] == split_of[injected["family"]]
 
 
 def test_committed_files_match_generator() -> None:
@@ -112,7 +115,7 @@ def test_committed_files_match_generator() -> None:
         assert {r["family"] for r in subset}.isdisjoint(other_families)
         assert subset == [r for r in records if r["family"] in expected_families]
         sizes[split_name] = len(subset)
-    assert sizes == {"train": 59, "val": 17, "test": 24}
+    assert sizes == {"train": 221, "val": 68, "test": 71}
 
 
 def test_committed_records_validate_against_schema() -> None:
