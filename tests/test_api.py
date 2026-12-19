@@ -456,9 +456,19 @@ def test_create_app_requires_api_keys(tmp_path: Path, policy_path: Path) -> None
         create_app(make_settings(tmp_path, policy_path, api_keys=""))
 
 
-def test_optional_adapters_fail_loudly_for_now(tmp_path: Path, policy_path: Path) -> None:
-    with pytest.raises(RuntimeError, match="Phase 3"):
-        create_app(make_settings(tmp_path, policy_path, adapter="local", database_url=f"sqlite:///{(tmp_path / 'l.db').as_posix()}"))
+def test_missing_local_artifact_and_gemini_fail_loudly(tmp_path: Path, policy_path: Path) -> None:
+    from app.adapters.base import AdapterError
+
+    with pytest.raises(AdapterError, match="train"):
+        create_app(
+            make_settings(
+                tmp_path,
+                policy_path,
+                adapter="local",
+                local_model_dir=str(tmp_path / "missing_local_artifact"),
+                database_url=f"sqlite:///{(tmp_path / 'l.db').as_posix()}",
+            )
+        )
     with pytest.raises(RuntimeError, match="Phase 4"):
         create_app(make_settings(tmp_path, policy_path, adapter="gemini", database_url=f"sqlite:///{(tmp_path / 'g.db').as_posix()}"))
 

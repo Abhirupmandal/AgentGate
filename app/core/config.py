@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     )
 
     api_keys: str = ""
-    adapter: Literal["mock", "local", "gemini"] = "mock"
+    adapter: Literal["mock", "local", "gemini"] = "local"
     policy_path: str = "policies/default.yaml"
     database_url: str = "sqlite:///./agentgate.db"
     host: str = "127.0.0.1"
@@ -29,3 +29,4 @@ class Settings(BaseSettings):
     seed: int = 1234
     gemini_model: str = "gemini-decision-2"
     local_embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    local_model_dir: str = "artifacts/local"

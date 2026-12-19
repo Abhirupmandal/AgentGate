@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.adapters.base import DecisionModel
+from app.adapters.local import LocalAdapter
 from app.adapters.mock import MockAdapter
 from app.core.config import Settings
 
@@ -12,7 +13,7 @@ def build_adapter(settings: Settings) -> DecisionModel:
     if settings.adapter == "mock":
         return MockAdapter()
     if settings.adapter == "local":
-        raise RuntimeError("The local adapter arrives in Phase 3. Set AGENTGATE_ADAPTER=mock for now.")
+        return LocalAdapter(settings.local_model_dir)
     if settings.adapter == "gemini":
         raise RuntimeError(
             "The gemini adapter arrives in Phase 4 and needs GEMINI_API_KEY. Set AGENTGATE_ADAPTER=mock for now."

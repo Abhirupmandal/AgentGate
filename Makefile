@@ -1,4 +1,5 @@
 PYTHON ?= python
+EMBEDDING_MODEL ?= sentence-transformers/all-MiniLM-L6-v2
 
 ifeq ($(OS),Windows_NT)
 VENV_BIN := .venv/Scripts
@@ -7,12 +8,13 @@ VENV_BIN := .venv/bin
 endif
 PY := $(VENV_BIN)/python
 
-.PHONY: setup test lint typecheck coverage run audit-verify demo bench eval
+.PHONY: setup test lint typecheck coverage run audit-verify demo bench train eval
 
 setup:
 	$(PYTHON) -m venv .venv
 	$(PY) -m pip install --upgrade pip
-	$(PY) -m pip install -e ".[dev]"
+	$(PY) -m pip install -e ".[dev,local]"
+	$(PY) -c "from app.adapters.local import make_embedder; make_embedder('$(EMBEDDING_MODEL)')"
 
 test:
 	$(PY) -m pytest
@@ -38,5 +40,9 @@ demo:
 bench:
 	$(PY) -m scripts.build_benchmark
 
-eval:
-	$(PY) -m scripts.run_eval
+train:
+	$(PY) -m scripts.train_local --artifact-dir artifacts/local --calibrator sigmoid
+	$(PY) -m scripts.train_local --artifact-dir artifacts/local_isotonic --calibrator isotonic
+
+eval: train
+	$(PY) -m scripts.run_eval --out artifacts/eval.json
