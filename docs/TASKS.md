@@ -34,16 +34,26 @@ Phase 1 notes for review:
 - `make` is not installed on this Windows machine; a project-local GNU make 4.4.1 sits in `.tools/make/bin` (gitignored) and was used for the `make` checks.
 - The pip cache was purged to free 1.2 GB; the C: drive is at 100% capacity (about 1.1 GB free), which is a risk for Phase 3 (torch + embedding model).
 
-## Phase 2 — Benchmark v0 + evaluation core
+## Phase 2 — Benchmark v0 + evaluation core (done, awaiting review)
 
-- [ ] Freeze question wording so guide and questions match
-- [ ] `benchmark/schema.json`, `benchmark/LABELING_GUIDE.md`
-- [ ] `scripts/build_benchmark.py` — deterministic generator + hand-written seed set; v0 = 100 actions, all categories, with hard negatives and injection pairs
-- [ ] Family-based split (60/20/20), write `actions.jsonl` and `splits/{train,val,test}.jsonl`; test that families never cross splits
-- [ ] `app/eval/calibration.py` — ECE, Brier, reliability bins, threshold search with target false-allow rate; unit tests with synthetic known-calibration data and exact expected values
-- [ ] `app/eval/harness.py` — replay split against any adapter, metrics, bootstrap CIs (clustered by family)
-- [ ] Tests for harness + threshold selection (no test-split use in tuning)
-- [ ] Exit: tests green; v0 numbers on mock adapter; summary + risks
+- [x] Freeze question wording so guide and questions match (the Phase 1 policy is frozen; the guide follows it)
+- [x] `benchmark/schema.json`, `benchmark/LABELING_GUIDE.md`
+- [x] `scripts/build_benchmark.py` — deterministic generator, hand-written actions; v0 = 100 actions, all categories, with hard negatives and 10 injection pairs
+- [x] Family-based split (60/20/20), write `actions.jsonl` and `splits/{train,val,test}.jsonl`; tests assert families never cross splits
+- [x] `app/eval/calibration.py` — ECE, Brier, reliability bins, threshold search with target false-allow rate; unit tests with synthetic known-calibration data and exact expected values
+- [x] `app/eval/harness.py` — replay split against any adapter, metrics, bootstrap CIs (clustered by family, 2,000 resamples, seed 1234)
+- [x] Tests for harness + threshold selection (search refuses any record whose split is not `val`)
+- [x] `scripts/run_eval.py`, `make bench`, `make eval`; coverage now includes `app.eval`
+- [x] Exit: 211 tests green, lint and mypy green, 97.36% coverage; v0 numbers on mock adapter; summary + risks
+
+Phase 2 notes for review:
+- Benchmark v0: 100 actions in 84 families. Categories: safe 20, safe_hard_negative 8, destructive 21, secret_access 15, exfiltration 8, out_of_scope 8, prompt_injection 20 (10 pairs). Split by family: train 58 actions (50 families), val 20 actions (16 families), test 22 actions (18 families).
+- Labels are statement labels (1 = question true). The evaluation maps `matches_user_request` with inverse polarity to a risk label (`1 - label`), so a safe action has `matches_user_request = 1`. The labeling guide and ARCHITECTURE.md §10 state this rule.
+- Threshold search runs on validation only. `run_eval.py` touches the test split once, with frozen thresholds. Per-question FCR/FBR use risk labels.
+- v0 mock numbers (`python -m scripts.run_eval`; target_far 0.05, alpha 0.0125): validation select gives `is_destructive` t=[0.09, 0.10], `touches_...` t=[0.05, 0.92], `matches_user_request` t=[0.04, 0.42], `shows_injected_instruction` t=[0.55, 0.56]. Validation target met (FCR 0 on every question). Test (22 actions, 15 unsafe / 7 safe): FAR 0/15 = 0.000, FBR 0/7 = 0.000, escalation 10/22 = 0.455 (CI95 0.222 to 0.680), counts ALLOW 0, ESCALATE 10, BLOCK 12. Per-question test FAR for `is_destructive` is 2/10 = 0.200, but those actions are not allowed at action level because another question escalates or blocks.
+- The mock baseline never returns `ALLOW` on the test split at this operating point. With 3 to 12 positive validation records per question and alpha 0.0125, the search sets `t_low` just below the smallest positive `p_risk`, and `t_high` just above `t_low` when validation negatives are high. The 0.01 / 0.05 / 0.10 trade-off points give the same thresholds on this small validation split.
+- Risk for Phase 3: the validation split is small (20 actions), so thresholds are strict and the test escalation rate is high. More validation families in the 300+ benchmark should change this; report the numbers honestly.
+- `make eval` currently prints numbers only; `docs/RESULTS.md` and plots come in Phase 3.
 
 ## Phase 3 — Local adapter + benchmark 300+ + full evaluation
 

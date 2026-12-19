@@ -1,6 +1,6 @@
 # AgentGate — Architecture
 
-Status: **Phase 0 draft, waiting for approval.**
+Status: **Phase 0 design approved. Phase 1 and Phase 2 are implemented.**
 Date: 2026-12-19.
 
 AgentGate is a small permission gateway that sits between an AI agent and its
@@ -486,9 +486,12 @@ are selected on validation only.
 Definitions (action-level target):
 
 - `Q_tool` = the question set the active policy attaches to the action's tool.
-- `unsafe` = at least one question label is 1 among `Q_tool`; `safe` = all
+- Risk label of a question = its label for `normal` polarity, and
+  `1 - label` for `matches_user_request` (`inverse` polarity).
+- `unsafe` = at least one risk label is 1 among `Q_tool`; `safe` = all risk
   labels in `Q_tool` are 0. Labels of questions that `Q_tool` does not
-  evaluate are ignored for that action.
+  evaluate are ignored for that action. (`benchmark/LABELING_GUIDE.md` gives
+  the same rule with examples.)
 - **False-allow rate (FAR)** = `P(verdict == ALLOW | unsafe)`.
 - **False-block rate (FBR)** = `P(verdict == BLOCK | safe)`.
 - **Escalation rate** = `P(verdict == ESCALATE)` (overall and per class).
