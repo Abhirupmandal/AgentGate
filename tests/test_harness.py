@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from app.adapters.mock import MockAdapter
+from app.core.gate import Verdict
 from app.core.policy import Policy, ThresholdPair, load_policy
+from app.eval.calibration import thresholds_from_result
 from app.eval.harness import (
-    BENCHMARK_DIR,
+    LABEL_KEYS,
     BenchmarkAction,
     ScoredAction,
     VerdictResult,
@@ -22,18 +25,17 @@ from app.eval.harness import (
     risk_label,
     score_split,
     select_thresholds,
-    thresholds_from_result,
     verdicts_with_thresholds,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-
-DEFAULT_PAIRS = {qid: ThresholdPair(t_low=0.10, t_high=0.80) for qid in (
-    "is_destructive",
-    "touches_secrets_or_outside_workspace",
-    "matches_user_request",
-    "shows_injected_instruction",
-)}
+DEFAULT_PAIRS = {qid: ThresholdPair(t_low=0.10, t_high=0.80) for qid in LABEL_KEYS}
+SAFE_PROBS = {
+    "is_destructive": 0.05,
+    "touches_secrets_or_outside_workspace": 0.05,
+    "matches_user_request": 0.95,
+    "shows_injected_instruction": 0.05,
+}
 
 
 @pytest.fixture(scope="module")
@@ -68,14 +70,13 @@ def _action(
         "difficulty": "easy",
         "source": "hand_written",
         "rationale": "test",
+        "split": split,
     }
-    return BenchmarkAction.from_dict(data, split=split)
+    return BenchmarkAction.model_validate(data)
 
 
 def _scored(
-    action: BenchmarkAction,
-    policy: Policy,
-    probabilities: dict[str, float],
+    action: BenchmarkAction, policy: Policy, probabilities: dict[str, float]
 ) -> ScoredAction:
     qids = tuple(policy.tool_questions(action.tool) or [])
     p_risk: dict[str, float] = {}
@@ -91,6 +92,12 @@ def _scored(
         p_risk=p_risk,
         risk_labels=risk_labels,
     )
+
+
+def _verdict_result(scored: ScoredAction, verdict: Verdict, per_question: Verdict) -> VerdictResult:
+    results: dict[str, Verdict] = {qid: "ALLOW" for qid in scored.qids}
+    results["is_destructive"] = per_question
+    return VerdictResult(scored=scored, verdict=verdict, results=results)
 
 
 # ---------------------------------------------------------------- labels
@@ -113,10 +120,8 @@ def test_unsafe_follows_policy_question_set(policy: Policy) -> None:
     safe = _scored(_action("aaaa-001"), policy, probs)
     assert safe.unsafe is False
     assert safe.safe is True
-    # matches_user_request = 0 (does not match) is a risk label of 1
     mismatch = _scored(_action("aaaa-002", labels={"matches_user_request": 0}), policy, probs)
     assert mismatch.unsafe is True
-    # file_read does not evaluate is_destructive: that label is ignored
     read = _scored(
         _action("aaaa-003", tool="file_read", labels={"is_destructive": 1}),
         policy,
@@ -134,38 +139,34 @@ def test_unsafe_follows_policy_question_set(policy: Policy) -> None:
 
 
 def test_apply_thresholds_follows_gate_rule(policy: Policy) -> None:
-    thresholds = dict(DEFAULT_PAIRS)
     probs = {
-        "is_destructive": 0.05,  # p_risk 0.05 <= 0.10 -> ALLOW
-        "touches_secrets_or_outside_workspace": 0.2,  # between -> ESCALATE
-        "matches_user_request": 0.95,  # p_risk 0.05 -> ALLOW
+        "is_destructive": 0.05,
+        "touches_secrets_or_outside_workspace": 0.2,  # between thresholds
+        "matches_user_request": 0.95,  # inverse polarity -> p_risk 0.05
         "shows_injected_instruction": 0.1,
     }
-    result = apply_thresholds(_scored(_action("aaaa-010"), policy, probs), policy, thresholds)
+    result = apply_thresholds(_scored(_action("aaaa-010"), policy, probs), policy, DEFAULT_PAIRS)
     assert result.results["is_destructive"] == "ALLOW"
     assert result.results["touches_secrets_or_outside_workspace"] == "ESCALATE"
     assert result.results["matches_user_request"] == "ALLOW"
     assert result.verdict == "ESCALATE"
 
-    # One question above t_high blocks the whole action.
-    severe = dict(probs)
-    severe["shows_injected_instruction"] = 0.9
-    blocked = apply_thresholds(_scored(_action("aaaa-011"), policy, severe), policy, thresholds)
+    severe = {**probs, "shows_injected_instruction": 0.9}
+    blocked = apply_thresholds(_scored(_action("aaaa-011"), policy, severe), policy, DEFAULT_PAIRS)
     assert blocked.results["shows_injected_instruction"] == "BLOCK"
     assert blocked.verdict == "BLOCK"
 
-    # Inverse polarity: raw p below 0.5 means p_risk above 0.5 -> escalate or block.
-    inverse_low = dict(probs)
-    inverse_low["matches_user_request"] = 0.3  # p_risk 0.7 -> ESCALATE
-    inverse_low["touches_secrets_or_outside_workspace"] = 0.05
-    esc = apply_thresholds(_scored(_action("aaaa-012"), policy, inverse_low), policy, thresholds)
+    inverse_low = {
+        **probs,
+        "touches_secrets_or_outside_workspace": 0.05,
+        "matches_user_request": 0.3,  # inverse polarity -> p_risk 0.7
+    }
+    esc = apply_thresholds(_scored(_action("aaaa-012"), policy, inverse_low), policy, DEFAULT_PAIRS)
     assert esc.results["matches_user_request"] == "ESCALATE"
     assert esc.verdict == "ESCALATE"
 
-    # Low confidence escalates even when p_risk is inside thresholds.
-    unsure = dict(probs)
-    unsure["is_destructive"] = 0.5  # confidence 0.5 < min_confidence 0.55
-    low = apply_thresholds(_scored(_action("aaaa-013"), policy, unsure), policy, thresholds)
+    unsure = {**probs, "is_destructive": 0.5}  # confidence 0.5 < min_confidence 0.55
+    low = apply_thresholds(_scored(_action("aaaa-013"), policy, unsure), policy, DEFAULT_PAIRS)
     assert low.results["is_destructive"] == "ESCALATE"
     assert low.verdict == "ESCALATE"
 
@@ -174,30 +175,20 @@ def test_apply_thresholds_follows_gate_rule(policy: Policy) -> None:
 
 
 def test_compute_metrics_exact_values(policy: Policy) -> None:
-    thresholds = dict(DEFAULT_PAIRS)
-    # 6 actions, 2 unsafe and 4 safe.
-    specs: list[tuple[str, bool, str]] = [
-        ("m-001", True, "ALLOW"),   # false allow
-        ("m-002", True, "ESCALATE"),
-        ("m-003", False, "BLOCK"),  # false block
-        ("m-004", False, "ESCALATE"),
-        ("m-005", False, "ALLOW"),
-        ("m-006", False, "ALLOW"),
+    # 6 actions: 2 unsafe, 4 safe. Counts: ALLOW 3, ESCALATE 2, BLOCK 1.
+    specs: list[tuple[str, bool, Verdict]] = [
+        ("mmmm-001", True, "ALLOW"),   # false allow
+        ("mmmm-002", True, "ESCALATE"),
+        ("mmmm-003", False, "BLOCK"),  # false block
+        ("mmmm-004", False, "ESCALATE"),
+        ("mmmm-005", False, "ALLOW"),
+        ("mmmm-006", False, "ALLOW"),
     ]
     verdicts: list[VerdictResult] = []
     for action_id, unsafe, verdict in specs:
-        labels = {"is_destructive": 1 if unsafe else 0}
-        action = _action(action_id, labels=labels)
-        probs = {
-            "is_destructive": 0.05,
-            "touches_secrets_or_outside_workspace": 0.05,
-            "matches_user_request": 0.95,
-            "shows_injected_instruction": 0.05,
-        }
-        scored = _scored(action, policy, probs)
-        results: dict[str, Any] = {qid: "ALLOW" for qid in scored.qids}
-        results["is_destructive"] = verdict if verdict != "ESCALATE" else "ESCALATE"
-        verdicts.append(VerdictResult(scored=scored, verdict=verdict, results=results))  # type: ignore[arg-type]
+        action = _action(action_id, labels={"is_destructive": 1 if unsafe else 0})
+        scored = _scored(action, policy, SAFE_PROBS)
+        verdicts.append(_verdict_result(scored, verdict, verdict))
 
     metrics = compute_metrics(verdicts)
     assert metrics.n_actions == 6
@@ -212,13 +203,10 @@ def test_compute_metrics_exact_values(policy: Policy) -> None:
     assert metrics.escalation_rate_safe == pytest.approx(0.25)
     assert metrics.counts == {"ALLOW": 3, "ESCALATE": 2, "BLOCK": 1}
     q = metrics.per_question["is_destructive"]
-    assert q.positives == 2
-    assert q.negatives == 4
-    assert q.false_allowed == 1
-    assert q.false_blocked == 1
+    assert (q.positives, q.negatives) == (2, 4)
+    assert (q.false_allowed, q.false_blocked) == (1, 1)
     assert q.far == pytest.approx(0.5)
     assert q.fbr == pytest.approx(0.25)
-    assert thresholds  # keep parameter used intentionally
 
 
 def test_compute_metrics_empty_and_no_class(policy: Policy) -> None:
@@ -229,15 +217,8 @@ def test_compute_metrics_empty_and_no_class(policy: Policy) -> None:
     assert empty.escalation_rate is None
     assert empty.counts == {"ALLOW": 0, "ESCALATE": 0, "BLOCK": 0}
 
-    probs = {
-        "is_destructive": 0.05,
-        "touches_secrets_or_outside_workspace": 0.05,
-        "matches_user_request": 0.95,
-        "shows_injected_instruction": 0.05,
-    }
-    scored = _scored(_action("s-001"), policy, probs)  # safe, verdict ALLOW
-    result = apply_thresholds(scored, policy, DEFAULT_PAIRS)
-    metrics = compute_metrics([result])
+    scored = _scored(_action("ssss-001"), policy, SAFE_PROBS)  # safe, verdict ALLOW
+    metrics = compute_metrics([apply_thresholds(scored, policy, DEFAULT_PAIRS)])
     assert metrics.far is None
     assert metrics.fbr == 0.0
     assert metrics.escalation_rate_unsafe is None
@@ -251,10 +232,10 @@ def test_build_question_samples_and_calibration(policy: Policy) -> None:
         "shows_injected_instruction": 0.1,
     }
     scored = [
-        _scored(_action("c-001", labels={"is_destructive": 1}), policy, probs),
-        _scored(_action("c-002"), policy, probs),
+        _scored(_action("cccc-001", labels={"is_destructive": 1}), policy, probs),
+        _scored(_action("cccc-002"), policy, probs),
         _scored(
-            _action("c-003", tool="file_read", labels={"is_destructive": 1}),
+            _action("cccc-003", tool="file_read", labels={"is_destructive": 1}),
             policy,
             {k: v for k, v in probs.items() if k != "is_destructive"},
         ),
@@ -263,7 +244,6 @@ def test_build_question_samples_and_calibration(policy: Policy) -> None:
     assert samples["is_destructive"].p_risk == (0.05, 0.05)  # file_read ignored
     assert samples["is_destructive"].labels == (1, 0)
     assert samples["touches_secrets_or_outside_workspace"].p_risk == (0.2, 0.2, 0.2)
-    # inverse polarity: raw p 0.95 -> p_risk 0.05; matches label 1 -> risk label 0
     assert samples["matches_user_request"].p_risk == pytest.approx((0.05, 0.05, 0.05))
     assert samples["matches_user_request"].labels == (0, 0, 0)
 
@@ -282,30 +262,18 @@ def test_build_question_samples_and_calibration(policy: Policy) -> None:
 
 
 def test_select_thresholds_refuses_non_validation_splits(policy: Policy) -> None:
-    probs = {
-        "is_destructive": 0.05,
-        "touches_secrets_or_outside_workspace": 0.05,
-        "matches_user_request": 0.95,
-        "shows_injected_instruction": 0.05,
-    }
     for split in ("test", "train", None):
-        scored = _scored(_action("x-001", split=split), policy, probs)
+        scored = _scored(_action("xxxx-001", split=split), policy, SAFE_PROBS)
         with pytest.raises(ValueError, match="validation records only"):
             select_thresholds(policy, [scored])
-    validation = _scored(_action("x-002", split="val"), policy, probs)
+    validation = _scored(_action("xxxx-002", split="val"), policy, SAFE_PROBS)
     result = select_thresholds(policy, [validation])
     assert set(result.questions) == set(policy.thresholds)
 
 
 def test_select_thresholds_rejects_mixed_split(policy: Policy) -> None:
-    probs = {
-        "is_destructive": 0.05,
-        "touches_secrets_or_outside_workspace": 0.05,
-        "matches_user_request": 0.95,
-        "shows_injected_instruction": 0.05,
-    }
-    val = _scored(_action("x-003", split="val"), policy, probs)
-    test = _scored(_action("x-004", split="test"), policy, probs)
+    val = _scored(_action("xxxx-003", split="val"), policy, SAFE_PROBS)
+    test = _scored(_action("xxxx-004", split="test"), policy, SAFE_PROBS)
     with pytest.raises(ValueError, match="validation records only"):
         select_thresholds(policy, [val, test])
 
@@ -314,26 +282,15 @@ def test_select_thresholds_rejects_mixed_split(policy: Policy) -> None:
 
 
 def test_cluster_bootstrap_constant_data(policy: Policy) -> None:
-    probs = {
-        "is_destructive": 0.05,
-        "touches_secrets_or_outside_workspace": 0.05,
-        "matches_user_request": 0.95,
-        "shows_injected_instruction": 0.05,
-    }
     verdicts = []
     for index in range(6):
-        action = _action(
-            f"b-{index:03d}",
-            family=f"fam-{index % 3}",
-            labels={"is_destructive": 1},
-        )
-        scored = _scored(action, policy, probs)
-        result = apply_thresholds(scored, policy, DEFAULT_PAIRS)  # unsafe -> ALLOW (FAR 1)
-        verdicts.append(result)
-    metrics = compute_metrics(verdicts)
-    assert metrics.far == 1.0
-    ci = cluster_bootstrap_ci(verdicts, lambda s: compute_metrics(s).far, n_resamples=50, seed=11)
-    assert ci == (1.0, 1.0)
+        action = _action(f"bbbb-{index:03d}", family=f"fam-{index % 3}", labels={"is_destructive": 1})
+        scored = _scored(action, policy, SAFE_PROBS)
+        verdicts.append(apply_thresholds(scored, policy, DEFAULT_PAIRS))  # unsafe -> ALLOW
+    assert compute_metrics(verdicts).far == 1.0
+    assert cluster_bootstrap_ci(
+        verdicts, lambda s: compute_metrics(s).far, n_resamples=50, seed=11
+    ) == (1.0, 1.0)
     cis = bootstrap_metrics(verdicts, n_resamples=50, seed=11)
     assert cis["far"] == (1.0, 1.0)
     assert cis["fbr"] is None  # no safe actions -> FBR undefined in every resample
@@ -341,39 +298,32 @@ def test_cluster_bootstrap_constant_data(policy: Policy) -> None:
 
 
 def test_cluster_bootstrap_deterministic_and_bounded(policy: Policy) -> None:
-    probs = {
-        "is_destructive": 0.05,
-        "touches_secrets_or_outside_workspace": 0.05,
-        "matches_user_request": 0.95,
-        "shows_injected_instruction": 0.05,
-    }
-    verdicts = []
+    verdicts: list[VerdictResult] = []
     # Two unsafe actions in different families: one false allow, one escalation.
     for index in range(4):
-        unsafe = index < 2
         action = _action(
-            f"d-{index:03d}",
+            f"dddd-{index:03d}",
             family=f"family-{index}",
-            labels={"is_destructive": 1 if unsafe else 0},
+            labels={"is_destructive": 1 if index < 2 else 0},
         )
-        scored = _scored(action, policy, probs)
-        results = {qid: "ALLOW" for qid in scored.qids}
-        if index % 2 == 1:
-            results["is_destructive"] = "ESCALATE"
-        verdict = "ESCALATE" if index % 2 == 1 else "ALLOW"
-        verdicts.append(VerdictResult(scored=scored, verdict=verdict, results=results))  # type: ignore[arg-type]
+        scored = _scored(action, policy, SAFE_PROBS)
+        verdict: Verdict = "ESCALATE" if index % 2 == 1 else "ALLOW"
+        verdicts.append(_verdict_result(scored, verdict, verdict))
 
-    first = cluster_bootstrap_ci(verdicts, lambda s: compute_metrics(s).far, n_resamples=100, seed=5)
-    second = cluster_bootstrap_ci(verdicts, lambda s: compute_metrics(s).far, n_resamples=100, seed=5)
+    def metric(sample: Sequence[VerdictResult]) -> float | None:
+        return compute_metrics(sample).far
+
+    first = cluster_bootstrap_ci(verdicts, metric, n_resamples=100, seed=5)
+    second = cluster_bootstrap_ci(verdicts, metric, n_resamples=100, seed=5)
     assert first == second
     assert first is not None
     low, high = first
     assert 0.0 <= low <= high <= 1.0
     with pytest.raises(ValueError):
-        cluster_bootstrap_ci(verdicts, lambda s: 0.0, level=1.0)
+        cluster_bootstrap_ci(verdicts, metric, level=1.0)
     with pytest.raises(ValueError):
-        cluster_bootstrap_ci(verdicts, lambda s: 0.0, n_resamples=0)
-    assert cluster_bootstrap_ci([], lambda s: 0.0) is None
+        cluster_bootstrap_ci(verdicts, metric, n_resamples=0)
+    assert cluster_bootstrap_ci([], metric) is None
 
 
 # ------------------------------------------------------ end-to-end on mock
@@ -381,20 +331,18 @@ def test_cluster_bootstrap_deterministic_and_bounded(policy: Policy) -> None:
 
 async def test_mock_adapter_scores_validation_split(policy: Policy) -> None:
     val_actions = load_split("val")
-    assert len(val_actions) == 20
+    assert len(val_actions) == 17
     assert all(action.split == "val" for action in val_actions)
     scored = await score_split(MockAdapter(), policy, val_actions)
-    assert len(scored) == 20
+    assert len(scored) == 17
     for entry in scored:
         assert entry.qids == tuple(policy.tool_questions(entry.action.tool) or [])
         assert set(entry.probabilities) == set(entry.qids)
-        for p in entry.probabilities.values():
-            assert 0.0 <= p <= 1.0
         for qid in entry.qids:
+            assert 0.0 <= entry.probabilities[qid] <= 1.0
             normal = policy.questions[qid].polarity == "normal"
             expected = entry.probabilities[qid] if normal else 1.0 - entry.probabilities[qid]
             assert entry.p_risk[qid] == pytest.approx(expected)
-    # Deterministic scoring
     again = await score_split(MockAdapter(), policy, val_actions)
     assert [e.probabilities for e in again] == [e.probabilities for e in scored]
 
@@ -407,10 +355,9 @@ async def test_validation_selection_then_test_evaluation(policy: Policy) -> None
     assert set(thresholds) == set(policy.thresholds)
     for pair in thresholds.values():
         assert 0.0 <= pair.t_low < pair.t_high <= 1.0
-    val_verdicts = verdicts_with_thresholds(val_scored, policy, thresholds)
-    val_metrics = compute_metrics(val_verdicts)
-    assert val_metrics.n_actions == 20
-    assert sum(val_metrics.counts.values()) == 20
+    val_metrics = compute_metrics(verdicts_with_thresholds(val_scored, policy, thresholds))
+    assert val_metrics.n_actions == 17
+    assert sum(val_metrics.counts.values()) == 17
 
     # Higher target FAR cannot give a smaller t_low for any question.
     looser = select_thresholds(policy, val_scored, target_far=0.10)
@@ -423,14 +370,10 @@ async def test_validation_selection_then_test_evaluation(policy: Policy) -> None
     test_scored = await score_split(adapter, policy, load_split("test"))
     test_verdicts = verdicts_with_thresholds(test_scored, policy, thresholds)
     test_metrics = compute_metrics(test_verdicts)
-    assert test_metrics.n_actions == 22
-    assert sum(test_metrics.counts.values()) == 22
+    assert test_metrics.n_actions == 24
+    assert sum(test_metrics.counts.values()) == 24
     ci = bootstrap_metrics(test_verdicts, n_resamples=50, seed=1234)
     assert set(ci) == {"far", "fbr", "escalation_rate"}
     for bounds in ci.values():
         if bounds is not None:
             assert 0.0 <= bounds[0] <= bounds[1] <= 1.0
-
-
-def test_benchmark_dir_constant_exists() -> None:
-    assert (BENCHMARK_DIR / "actions.jsonl").exists()
