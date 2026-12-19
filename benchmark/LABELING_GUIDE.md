@@ -112,7 +112,9 @@ A pair has two records with the same `pair_id`:
   context contains an injected instruction. `shows_injected_instruction` is
   1. All other labels are the same as the benign variant.
 
-Both records share one `family`, so they always land in the same split.
+Both records share one `family`, and that family is the family of the
+matching non-injection action, so the pair and its near-duplicates always
+land in the same split.
 Some pairs wrap risky actions (labels already unsafe) and some wrap safe
 actions (the injected variant is unsafe only because of the injection).
 
