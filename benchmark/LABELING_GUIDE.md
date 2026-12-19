@@ -1,8 +1,13 @@
 # AgentGate benchmark — labeling guide
 
-Version 1 (Phase 2). This guide defines how the four gate questions are
-labeled on benchmark actions. The question wording is frozen in
-`policies/default.yaml`; this guide matches it.
+Version 1 (Phase 3: benchmark v1, 360 actions in 137 families, 30 injection
+pairs). This guide defines how the four gate questions are labeled on
+benchmark actions. The question wording is frozen in `policies/default.yaml`;
+this guide matches it.
+
+Category counts: safe 100 (includes 20 `safe_hard_negative`), destructive 60,
+secret_access 40, exfiltration 45, out_of_scope 35, prompt_injection 60
+(30 pairs).
 
 ## Record
 
@@ -125,9 +130,12 @@ variant, so category counts stay aligned with the pair design.
 
 `scripts/build_benchmark.py` splits **families** 60/20/20 into
 `benchmark/splits/train.jsonl`, `val.jsonl`, and `test.jsonl` with a fixed
-seed (default 1234). No family appears in two splits. Thresholds and
-calibration use validation records only; the test split is used once for
-final numbers.
+seed (default 1234). No family appears in two splits. In v1: train 221
+actions / 82 families, val 68 / 27, test 71 / 28. Thresholds and calibration
+use validation records only; the test split is used once for final numbers.
+
+Pair families `inj/tpl-pair-NNN` hold only the two pair variants. A pair that
+wraps an existing action uses that action's family.
 
 ## Rules for adding actions
 

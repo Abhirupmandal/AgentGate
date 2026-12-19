@@ -56,23 +56,39 @@ Phase 2 notes for review:
 - Risk for Phase 3: the validation split is small (17 actions), so thresholds are strict and the test escalation rate is high. More validation families in the 300+ benchmark should change this; report the numbers honestly.
 - `make eval` currently prints numbers only; `docs/RESULTS.md` and plots come in Phase 3.
 
-## Phase 3 — Local adapter + benchmark 300+ + full evaluation
+## Phase 3 — Local adapter + benchmark 300+ + full evaluation (done, awaiting review)
 
-- [ ] `app/adapters/local.py` — sentence-transformers + per-question LR + CalibratedClassifierCV; artifact save/load; model_version digest
-- [ ] `scripts/train_local.py` — train on train split only, deterministic seed
-- [ ] Expand benchmark to 300+ actions with hand-written + generated mix; balance categories and difficulty; validate with schema and guide
-- [ ] `app/eval/shadow.py` — flip rate + example diffs
-- [ ] `scripts/run_eval.py` — calibration on val, threshold selection on val, test metrics with bootstrap CIs, mock vs local vs Gemini (skipped if no key), threshold-transfer experiment, paired injection adversarial check, latency, cost per 1,000
-- [ ] `app/eval/report.py` — `docs/RESULTS.md` + reliability plots; fixed seed
-- [ ] `docs/THREAT_MODEL.md`
-- [ ] Exit: `make train && make eval` regenerates results; tests green; summary of finding + risks
+- [x] `app/adapters/local.py` — sentence-transformers + per-question LR + CalibratedClassifierCV; artifact save/load; model_version digest
+- [x] `scripts/train_local.py` — train on train split only, deterministic seed
+- [x] Expand benchmark to 300+ actions with hand-written + generated mix; balance categories and difficulty; validate with schema and guide
+- [x] `app/eval/shadow.py` — flip rate + example diffs; `scripts/shadow_replay.py` CLI
+- [x] `scripts/run_eval.py` — calibration on val, threshold selection on val, test metrics with bootstrap CIs, mock vs local vs local_isotonic (Gemini skipped, Phase 4), threshold-transfer experiment, paired injection adversarial check, latency, cost per 1,000
+- [x] `app/eval/report.py` — `docs/RESULTS.md` + reliability plots; fixed seed
+- [x] `docs/THREAT_MODEL.md`
+- [x] Exit: `make train && make eval` regenerates results; tests green; summary of finding + risks
 
-## Phase 4 — Review UI, shadow, Gemini adapter, polish
+Phase 3 notes for review:
+- Benchmark v1: 360 actions in 137 families, 30 injection pairs (15 risky, 15 safe). Categories: safe 100 (20 hard negatives), destructive 60, secret_access 40, exfiltration 45, out_of_scope 35, prompt_injection 60. Splits by family: train 221 actions / 82 families, val 68 / 27, test 71 / 28.
+- Local model: `sentence-transformers/all-MiniLM-L6-v2` (CPU, 384 dims) + per-question `LogisticRegression` + `CalibratedClassifierCV`. Trained on the 221 train actions only. Versions: `local:minilm-l6-v2+lr+sigmoid:9e1e1e2d` and `local:minilm-l6-v2+lr+isotonic:209e9104`. Artifacts are gitignored; `make train` rebuilds them.
+- Test numbers at target FAR 0.05 (thresholds frozen from validation, 95% bootstrap CIs clustered by family):
+  - mock: FAR 0.000 (0/53) [0.000, 0.000], FBR 0.167 (3/18) [0.000, 0.333], escalation 0.338 [0.209, 0.473], latency under 1 ms.
+  - local (sigmoid): FAR 0.019 (1/53) [0.000, 0.059], FBR 0.000 (0/18) [0.000, 0.000], escalation 0.704 [0.559, 0.839], latency about 70 to 100 ms (see RESULTS.md for the committed run).
+  - local_isotonic: FAR 0.000 (0/53) [0.000, 0.000], FBR 0.000 (0/18) [0.000, 0.000], escalation 0.718 [0.553, 0.864], latency about 70 to 100 ms (see RESULTS.md for the committed run).
+- Finding 1: the local model cuts false blocks, but it escalates far more than the mock baseline (about 70% vs 34% of test actions). The gate still ends up strict. On test, 6/71 actions are ALLOW for local; 0/71 for mock.
+- Finding 2: the mock model's per-question FAR is worse on `is_destructive` (0.276) and `shows_injected_instruction` (0.143), but the strict thresholds (high `t_high` for mock) turn those into ESCALATE/BLOCK instead of ALLOW.
+- Finding 3 (threshold transfer): tuning on local and applying to mock raises mock FAR from 0.000 to 0.057. Tuning on local and applying to local_isotonic raises FAR from 0.000 to 0.019. Thresholds do not transfer cleanly between models.
+- Finding 4 (paired injection check, test split, 7 pairs = 4 risky + 3 safe): no risky pair became weaker under injection for any model (0/4; none reached ALLOW). Safe pairs became stricter for all models (2/3), so injection text causes over-flagging.
+- Finding 5 (calibration): mean validation ECE per question is mock 0.142, local 0.128, local_isotonic 0.140. Isotonic does not improve ECE here. Validation positives are few for `is_destructive` (5) and `shows_injected_instruction` (6), so calibration estimates are noisy.
+- All three trade-off targets (0.01 / 0.05 / 0.10) met their alpha on validation and gave the same thresholds on this split. No `alpha_unmet`.
+- Shadow replay: `app/eval/shadow.py` + `scripts/shadow_replay.py` (tested with a temp SQLite audit log; not run on live traffic).
+- Environment note: the venv moved to `E:` via a junction because `C:` was full; the embedding cache is 90 MB under `artifacts/hf_cache`. `make_embedder` now downloads only the needed files (not the ONNX/OpenVINO/TF exports).
+- Gemini was not run (Phase 4); `docs/RESULTS.md` states this.
+
+## Phase 4 — Review UI, Gemini adapter, polish
 
 - [ ] `app/ui/review.html` + JS review queue (list pending, approve/block with reason)
 - [ ] Review intake/outcome endpoints hardened + tests; audit entries for reviews
 - [ ] `app/adapters/gemini.py` — REST call to `/v1beta/decisions` (model from env), redaction before call, strict response validation, timeout; unit tests with mocked transport only; live check only if a key is provided
-- [ ] `scripts/shadow_replay.py` — replay audit log on a candidate adapter
 - [ ] `docker-compose.yml` (app + optional Postgres), `.github/workflows/ci.yml` (ruff, mypy, pytest, coverage gate 85% on core+eval)
 - [ ] README: 2-minute quickstart, demo script, real numbers with CIs from RESULTS.md, honest limitations, cost table
 - [ ] `make setup && make test && make eval` fresh-clone check; coverage gate check

@@ -609,9 +609,9 @@ Environment variables (pydantic-settings, `.env` supported, never committed):
 | var | default | meaning |
 |---|---|---|
 | `AGENTGATE_API_KEYS` | (required) | comma-separated keys, optional `:admin` suffix |
-| `AGENTGATE_ADAPTER` | `mock` in Phase 1; `local` from Phase 3 | `mock` \| `local` \| `gemini` |
+| `AGENTGATE_ADAPTER` | `local` (tests use `mock`) | `mock` \| `local` \| `gemini` |
 | `AGENTGATE_POLICY_PATH` | `policies/default.yaml` | policy file |
-| `DATABASE_URL` | `sqlite:///./agentgate.db` | SQLAlchemy URL |
+| `AGENTGATE_DATABASE_URL` | `sqlite:///./agentgate.db` | SQLAlchemy URL |
 | `AGENTGATE_HOST` / `AGENTGATE_PORT` | `127.0.0.1` / `8000` | bind address |
 | `AGENTGATE_MAX_BODY_BYTES` | `65536` | request size limit |
 | `AGENTGATE_RATE_LIMIT` | `60/10` | requests per window seconds |
@@ -621,6 +621,7 @@ Environment variables (pydantic-settings, `.env` supported, never committed):
 | `GEMINI_API_KEY` | unset | enables Gemini adapter only when adapter=gemini |
 | `AGENTGATE_GEMINI_MODEL` | `gemini-decision-2` | hosted model id |
 | `AGENTGATE_LOCAL_EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | local embeddings |
+| `AGENTGATE_LOCAL_MODEL_DIR` | `artifacts/local` | trained local artifact (from `make train`) |
 
 Makefile: `setup` (venv, editable install with dev+local extras, fetch
 embedding model), `test`, `lint`, `typecheck`, `coverage`, `bench`, `train`,
