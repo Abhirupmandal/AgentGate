@@ -9,25 +9,30 @@ list of open risks, and a stop for review. Commits are small and conventional.
 - [x] Decide project location (`agentgate/`), review UI form (plain HTML), local model, Gemini model id
 - [x] Write `docs/ARCHITECTURE.md`
 - [x] Write `docs/TASKS.md`
-- [ ] **Approval from you to start Phase 1**
+- [x] **Approval from you to start Phase 1**
 
-## Phase 1 — Skeleton + gate logic + audit
+## Phase 1 — Skeleton + gate logic + audit (done, awaiting review)
 
-- [ ] `pyproject.toml` (deps: fastapi, uvicorn, sqlalchemy, pydantic, pydantic-settings, pyyaml, httpx; dev: pytest, pytest-asyncio, pytest-cov, ruff, mypy, hypothesis; local extra: sentence-transformers, scikit-learn, numpy, matplotlib)
-- [ ] `Makefile` targets: setup, test, lint, typecheck, coverage, run, audit-verify
-- [ ] `app/core/config.py` — env settings, required API key at startup
-- [ ] `app/core/redact.py` — secret/PII patterns + tests
-- [ ] `policies/default.yaml` + `app/core/policy.py` — load/validate, accessors
-- [ ] `app/adapters/base.py` — `Decision`, `DecisionModel` protocol, error types
-- [ ] `app/adapters/mock.py` — deterministic keyword heuristic, configurable seed/bias/jitter; tests
-- [ ] `app/core/gate.py` — state build, canonical hash, per-question rule, strictest verdict, fail-closed timeout/error/malformed paths, cancel path
-- [ ] `app/core/audit.py` — append-only chain, `verify()`, concurrent append safety; tamper test
-- [ ] `app/storage/{db.py,models.py}` — SQLite default, Postgres via env
-- [ ] `app/api/` — `/v1/gate`, `/v1/review`, `/v1/audit`, `/v1/audit/verify`, `/v1/policy/thresholds`, `/v1/health`; auth (constant-time), rate limit, body limit, pydantic strict schemas
-- [ ] `app/main.py` — app factory, middleware, static review stub
-- [ ] Tests: unit (gate rule, redaction, audit, policy, auth, limits), property (verdict monotonic in thresholds; fail-closed on every error path), integration via HTTP API with mock adapter
-- [ ] `scripts/demo.py` minimal; first conventional commits
-- [ ] Exit: `make test` green; summary + risks
+- [x] `pyproject.toml` (deps: fastapi, uvicorn, sqlalchemy, pydantic, pydantic-settings, pyyaml, httpx; dev: pytest, pytest-asyncio, pytest-cov, ruff, mypy, hypothesis; local extra: sentence-transformers, scikit-learn, numpy, matplotlib)
+- [x] `Makefile` targets: setup, test, lint, typecheck, coverage, run, audit-verify, demo
+- [x] `app/core/config.py` — env settings, required API key at startup
+- [x] `app/core/redact.py` — secret/PII patterns + tests
+- [x] `policies/default.yaml` + `app/core/policy.py` — load/validate, accessors, audited threshold updates
+- [x] `app/adapters/base.py` — `Decision`, `ModelQuestion`, `DecisionModel` protocol, error types
+- [x] `app/adapters/mock.py` — deterministic keyword heuristic, configurable seed/bias/jitter; tests
+- [x] `app/core/gate.py` — state build, canonical hash, per-question rule, strictest verdict, fail-closed timeout/error/malformed paths, cancel path, retention modes
+- [x] `app/core/audit.py` — append-only chain, `verify()`, concurrent append safety, review records; tamper test
+- [x] `app/storage/{db.py,models.py}` — SQLite default, Postgres via env
+- [x] `app/api/` — `/v1/gate`, `/v1/review`, `/v1/audit`, `/v1/audit/verify`, `/v1/policy`, `/v1/policy/thresholds`, `/v1/health`; auth (constant-time), rate limit, body limit, pydantic strict schemas
+- [x] `app/main.py` — app factory, body-limit middleware, error handlers (the `/review` HTML page comes in Phase 4)
+- [x] Tests: unit (gate rule, redaction, audit, policy, auth, limits), property (verdict monotonic in thresholds; fail-closed on every error path), integration via HTTP API with mock adapter
+- [x] `scripts/demo.py`, `scripts/verify_audit.py`; conventional commits
+- [x] Exit: `make test`, `make lint`, `make typecheck`, `make coverage` green (170 tests, 98% on core+adapters+api); summary + risks
+
+Phase 1 notes for review:
+- Default adapter is `mock` until the local adapter lands in Phase 3 (ARCHITECTURE.md settings table updated).
+- `make` is not installed on this Windows machine; a project-local GNU make 4.4.1 sits in `.tools/make/bin` (gitignored) and was used for the `make` checks.
+- The pip cache was purged to free 1.2 GB; the C: drive is at 100% capacity (about 1.1 GB free), which is a risk for Phase 3 (torch + embedding model).
 
 ## Phase 2 — Benchmark v0 + evaluation core
 

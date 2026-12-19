@@ -606,7 +606,7 @@ Environment variables (pydantic-settings, `.env` supported, never committed):
 | var | default | meaning |
 |---|---|---|
 | `AGENTGATE_API_KEYS` | (required) | comma-separated keys, optional `:admin` suffix |
-| `AGENTGATE_ADAPTER` | `local` | `mock` \| `local` \| `gemini` |
+| `AGENTGATE_ADAPTER` | `mock` in Phase 1; `local` from Phase 3 | `mock` \| `local` \| `gemini` |
 | `AGENTGATE_POLICY_PATH` | `policies/default.yaml` | policy file |
 | `DATABASE_URL` | `sqlite:///./agentgate.db` | SQLAlchemy URL |
 | `AGENTGATE_HOST` / `AGENTGATE_PORT` | `127.0.0.1` / `8000` | bind address |
