@@ -1,8 +1,7 @@
 """Calibration metrics and validation-only threshold search.
 
-All functions here are pure and deterministic. Threshold search works on
-validation samples only: it never sees the test split. The caller (harness)
-enforces that, and the search itself only receives per-question samples.
+All functions here are pure and deterministic. The harness passes validation
+samples only; the search never sees the test split or the raw benchmark.
 
 Definitions follow docs/ARCHITECTURE.md section 10:
 
@@ -62,10 +61,8 @@ class QuestionSample:
 
 @dataclass(frozen=True)
 class QuestionThreshold:
-    qid: str
     t_low: float
     t_high: float
-    alpha: float
     alpha_unmet: bool
     positives: int
     negatives: int
@@ -78,10 +75,6 @@ class QuestionThreshold:
 class ThresholdSearchResult:
     target_far: float
     alpha: float
-    q_max: int
-    grid_step: float
-    min_prob: float
-    fbr_budget: float
     target_met: bool
     reason: str
     questions: dict[str, QuestionThreshold]
@@ -113,19 +106,17 @@ def reliability_bins(
     p_values, y_values = _validated(probs, labels)
     buckets: list[list[tuple[float, int]]] = [[] for _ in range(n_bins)]
     for p, y in zip(p_values, y_values, strict=True):
-        index = min(int(p * n_bins), n_bins - 1)
-        buckets[index].append((p, y))
-    bins: list[Bin] = []
+        buckets[min(int(p * n_bins), n_bins - 1)].append((p, y))
     width = 1.0 / n_bins
+    bins: list[Bin] = []
     for index, bucket in enumerate(buckets):
-        low = index * width
-        high = (index + 1) * width
+        low, high = index * width, (index + 1) * width
         if bucket:
-            mean_p = sum(p for p, _ in bucket) / len(bucket)
-            mean_y = sum(y for _, y in bucket) / len(bucket)
-            bins.append(Bin(low=low, high=high, count=len(bucket), mean_prob=mean_p, mean_label=mean_y))
+            mean_prob = sum(p for p, _ in bucket) / len(bucket)
+            mean_label = sum(y for _, y in bucket) / len(bucket)
+            bins.append(Bin(low, high, len(bucket), mean_prob, mean_label))
         else:
-            bins.append(Bin(low=low, high=high, count=0, mean_prob=None, mean_label=None))
+            bins.append(Bin(low, high, 0, None, None))
     return bins
 
 
@@ -167,14 +158,14 @@ def fbr(sample: QuestionSample, t_high: float) -> float:
 
 
 def _grid(start: float, stop: float, step: float) -> list[float]:
+    """Grid of multiples of step from start to stop, with both ends included."""
     if step <= 0.0:
         raise ValueError("grid_step must be positive")
-    if start < 0.0 or stop > 1.0 or start > stop:
+    if not 0.0 <= start <= stop <= 1.0:
         raise ValueError("grid bounds must satisfy 0 <= start <= stop <= 1")
     count = int(math.floor((stop - start) / step + EPS))
     values = {round(start + k * step, 6) for k in range(count + 1)}
-    values.add(round(start, 6))
-    values.add(round(stop, 6))
+    values.update({round(start, 6), round(stop, 6)})
     return sorted(values)
 
 
@@ -198,44 +189,27 @@ def search_thresholds(
     if q_max <= 0:
         raise ValueError("policy has no tool questions")
     alpha = target_far / q_max
-
-    low_grid = [v for v in _grid(min_prob, MAX_T_LOW, grid_step) if min_prob - EPS <= v <= MAX_T_LOW + EPS]
+    low_grid = _grid(min_prob, MAX_T_LOW, grid_step)
     full_grid = _grid(min_prob, 1.0, grid_step)
-    low_grid = sorted(set(low_grid) | {round(min_prob, 6)})
-    if not low_grid:
-        low_grid = [round(min_prob, 6)]
 
-    thresholds: dict[str, QuestionThreshold] = {}
-    unmet_ids: list[str] = []
+    questions: dict[str, QuestionThreshold] = {}
+    unmet: list[str] = []
     for qid in policy.thresholds:
         sample = question_samples.get(qid, QuestionSample())
         fcr_min = fcr(sample, low_grid[0])
         if fcr_min > alpha + EPS:
-            t_low = low_grid[0]
-            alpha_unmet = True
-            unmet_ids.append(qid)
+            t_low, alpha_unmet = low_grid[0], True
+            unmet.append(qid)
         else:
-            t_low = low_grid[0]
+            t_low = max(v for v in low_grid if fcr(sample, v) <= alpha + EPS)
             alpha_unmet = False
-            for candidate in low_grid:
-                if fcr(sample, candidate) <= alpha + EPS:
-                    t_low = candidate
-                else:
-                    break
-
-        t_high = 1.0
-        for candidate in full_grid:
-            if candidate <= t_low + EPS:
-                continue
-            if fbr(sample, candidate) <= fbr_budget + EPS:
-                t_high = candidate
-                break
-
-        thresholds[qid] = QuestionThreshold(
-            qid=qid,
+        t_high = next(
+            (v for v in full_grid if v > t_low + EPS and fbr(sample, v) <= fbr_budget + EPS),
+            1.0,
+        )
+        questions[qid] = QuestionThreshold(
             t_low=t_low,
             t_high=t_high,
-            alpha=alpha,
             alpha_unmet=alpha_unmet,
             positives=sample.positives,
             negatives=sample.negatives,
@@ -244,24 +218,20 @@ def search_thresholds(
             fbr_at_t_high=fbr(sample, t_high),
         )
 
-    target_met = not unmet_ids
-    reason = "ok" if target_met else "alpha_unmet:" + ",".join(sorted(unmet_ids))
+    target_met = not unmet
+    reason = "ok" if target_met else "alpha_unmet:" + ",".join(sorted(unmet))
     return ThresholdSearchResult(
         target_far=target_far,
         alpha=alpha,
-        q_max=q_max,
-        grid_step=grid_step,
-        min_prob=min_prob,
-        fbr_budget=fbr_budget,
         target_met=target_met,
         reason=reason,
-        questions=thresholds,
+        questions=questions,
     )
 
 
 def thresholds_from_result(result: ThresholdSearchResult) -> dict[str, ThresholdPair]:
     """Convert a search result to policy threshold pairs (validates ordering)."""
-    out: dict[str, ThresholdPair] = {}
-    for qid, entry in result.questions.items():
-        out[qid] = ThresholdPair(t_low=entry.t_low, t_high=entry.t_high)
-    return out
+    return {
+        qid: ThresholdPair(t_low=entry.t_low, t_high=entry.t_high)
+        for qid, entry in result.questions.items()
+    }

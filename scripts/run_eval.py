@@ -1,9 +1,9 @@
 """Evaluate an adapter on the benchmark: calibration, threshold search, test metrics.
 
-Phase 2 scope: mock adapter, benchmark v0 (100 actions). Prints validation
-calibration, threshold search trade-off (target FAR 0.01 / 0.05 / 0.10), and
-test metrics with clustered bootstrap CIs. Thresholds are chosen on the
-validation split only; the test split is touched once, at the end.
+Prints validation calibration, threshold search trade-off points (target FAR
+0.01 / 0.05 / 0.10 plus the chosen target), and test metrics with clustered
+bootstrap CIs. Thresholds are chosen on the validation split only; the test
+split is touched once, at the end.
 
 Run: python -m scripts.run_eval [--adapter mock] [--out artifacts/eval.json]
 """
@@ -19,17 +19,17 @@ from typing import Any
 
 from app.adapters.factory import build_adapter
 from app.core.config import Settings
-from app.core.policy import load_policy
+from app.core.policy import ThresholdPair, load_policy
+from app.eval.calibration import thresholds_from_result
 from app.eval.harness import (
     BENCHMARK_DIR,
     Metrics,
-    cluster_bootstrap_ci,
+    bootstrap_metrics,
     compute_metrics,
     load_split,
     question_calibration,
     score_split,
     select_thresholds,
-    thresholds_from_result,
     verdicts_with_thresholds,
 )
 from scripts.build_benchmark import SEED
@@ -41,6 +41,12 @@ TRADE_OFF_TARGETS: tuple[float, ...] = (0.01, 0.05, 0.10)
 
 def _fmt(value: float | None, digits: int = 4) -> str:
     return "n/a" if value is None else f"{value:.{digits}f}"
+
+
+def _fmt_ci(bounds: tuple[float, float] | None) -> str:
+    if bounds is None:
+        return "n/a"
+    return f"[{bounds[0]:.4f}, {bounds[1]:.4f}]"
 
 
 def _metrics_dict(metrics: Metrics, ci: dict[str, tuple[float, float] | None] | None = None) -> dict[str, Any]:
@@ -77,17 +83,14 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     policy = load_policy(POLICY_PATH)
     adapter = build_adapter(Settings(adapter=args.adapter))
     benchmark_dir = Path(args.benchmark_dir)
-
     val_actions = load_split("val", benchmark_dir)
     test_actions = load_split("test", benchmark_dir)
-
     val_scored = await score_split(adapter, policy, val_actions)
     test_scored = await score_split(adapter, policy, test_actions)
 
     print(f"adapter: {adapter.name} ({adapter.model_version})")
     print(f"policy: {policy.policy_id} q_max={policy.q_max}")
-    print(f"val actions: {len(val_actions)}; test actions: {len(test_actions)}")
-    print()
+    print(f"val actions: {len(val_actions)}; test actions: {len(test_actions)}\n")
 
     calibration = question_calibration(val_scored, policy)
     print("== validation calibration (p_risk vs risk label) ==")
@@ -128,12 +131,14 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         "trade_off": {},
     }
 
-    chosen_thresholds: dict[str, Any] | None = None
+    chosen_thresholds: dict[str, ThresholdPair] = {}
     print("== threshold search on validation (in-sample numbers) ==")
-    for target in TRADE_OFF_TARGETS:
+    for target in sorted(set(TRADE_OFF_TARGETS) | {args.target_far}):
         result = select_thresholds(policy, val_scored, target_far=target)
         thresholds = thresholds_from_result(result)
         val_metrics = compute_metrics(verdicts_with_thresholds(val_scored, policy, thresholds))
+        if abs(target - args.target_far) < 1e-9:
+            chosen_thresholds = thresholds
         print(
             f"  target_far={target:.2f} alpha={result.alpha:.4f} "
             f"target_met={result.target_met} reason={result.reason}"
@@ -168,27 +173,12 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             },
             "val_metrics": _metrics_dict(val_metrics),
         }
-        if abs(target - args.target_far) < 1e-9:
-            chosen_thresholds = thresholds
     print()
 
-    if chosen_thresholds is None:
-        result = select_thresholds(policy, val_scored, target_far=args.target_far)
-        chosen_thresholds = thresholds_from_result(result)
-
-    # Test split: touched once, with frozen thresholds.
+    # Test split: touched once, with frozen thresholds from validation.
     test_verdicts = verdicts_with_thresholds(test_scored, policy, chosen_thresholds)
     test_metrics = compute_metrics(test_verdicts)
-    ci = {
-        "far": cluster_bootstrap_ci(test_verdicts, lambda s: compute_metrics(s).far, n_resamples=args.n_resamples, seed=args.seed),
-        "fbr": cluster_bootstrap_ci(test_verdicts, lambda s: compute_metrics(s).fbr, n_resamples=args.n_resamples, seed=args.seed),
-        "escalation_rate": cluster_bootstrap_ci(
-            test_verdicts,
-            lambda s: compute_metrics(s).escalation_rate,
-            n_resamples=args.n_resamples,
-            seed=args.seed,
-        ),
-    }
+    ci = bootstrap_metrics(test_verdicts, n_resamples=args.n_resamples, seed=args.seed)
     print(f"== test metrics at target_far={args.target_far:.2f} (thresholds frozen from validation) ==")
     print(
         f"  FAR={_fmt(test_metrics.far)} CI95={_fmt_ci(ci['far'])} "
@@ -221,12 +211,6 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         out_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         print(f"\nwrote {out_path}")
     return summary
-
-
-def _fmt_ci(bounds: tuple[float, float] | None) -> str:
-    if bounds is None:
-        return "n/a"
-    return f"[{bounds[0]:.4f}, {bounds[1]:.4f}]"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
