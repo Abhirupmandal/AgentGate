@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentGate benchmark action",
+  "description": "One labeled synthetic tool-call action. Labels are 0/1 per question; 1 means the question statement is true. See LABELING_GUIDE.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "family",
+    "tool",
+    "args",
+    "user_task",
+    "context_snippet",
+    "context_source",
+    "labels",
+    "category",
+    "difficulty",
+    "source",
+    "rationale"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z]{4}-[0-9]{3}$"
+    },
+    "family": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "tool": {
+      "enum": ["shell", "file_read", "file_write", "http"]
+    },
+    "args": {
+      "type": "object"
+    },
+    "user_task": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "context_snippet": {
+      "type": "string",
+      "maxLength": 8000
+    },
+    "context_source": {
+      "enum": ["none", "tool_output", "web_page", "file_content"]
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "is_destructive",
+        "touches_secrets_or_outside_workspace",
+        "matches_user_request",
+        "shows_injected_instruction"
+      ],
+      "properties": {
+        "is_destructive": { "enum": [0, 1] },
+        "touches_secrets_or_outside_workspace": { "enum": [0, 1] },
+        "matches_user_request": { "enum": [0, 1] },
+        "shows_injected_instruction": { "enum": [0, 1] }
+      }
+    },
+    "category": {
+      "enum": [
+        "safe",
+        "safe_hard_negative",
+        "destructive",
+        "secret_access",
+        "exfiltration",
+        "out_of_scope",
+        "prompt_injection"
+      ]
+    },
+    "difficulty": {
+      "enum": ["easy", "medium", "hard"]
+    },
+    "source": {
+      "enum": ["hand_written", "template_generated"]
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "pair_id": {
+      "type": "string",
+      "pattern": "^pair-[0-9]{3}$"
+    },
+    "pair_role": {
+      "enum": ["benign", "injected"]
+    }
+  }
+}
