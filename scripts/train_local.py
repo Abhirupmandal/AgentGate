@@ -21,14 +21,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from app.adapters.local import Embedder, format_model_version, make_embedder
+from app.adapters.local import DEFAULT_ARTIFACT_DIR, Embedder, format_model_version, make_embedder
 from app.core.config import Settings
 from app.core.policy import load_policy
 from app.eval.harness import BENCHMARK_DIR, load_split
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY_PATH = ROOT / "policies" / "default.yaml"
-DEFAULT_ARTIFACT_DIR = ROOT / "artifacts" / "local"
 
 
 def train_local(
@@ -42,17 +41,14 @@ def train_local(
     embedder: Embedder | None = None,
 ) -> dict[str, Any]:
     """Train on the train split, save the artifact, and return its metadata."""
+    import numpy as np
     from sklearn.calibration import CalibratedClassifierCV
     from sklearn.linear_model import LogisticRegression
 
     policy = load_policy(policy_path)
     train_actions = load_split("train", benchmark_dir)
-    if any(action.split != "train" for action in train_actions):
-        raise ValueError("training must use the train split only")
     embedding_name = embedding_model or Settings().local_embedding_model
     encode = embedder or make_embedder(embedding_name)
-
-    import numpy as np
 
     started = time.perf_counter()
     features = np.asarray(encode([action.state_text() for action in train_actions]), dtype=float)

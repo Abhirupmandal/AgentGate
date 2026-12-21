@@ -126,18 +126,21 @@ class LocalAdapter:
             classifiers = bundle["classifiers"]
             embedding_model = str(bundle["embedding_model"])
             calibrator = str(bundle["calibrator"])
+            if not isinstance(classifiers, dict) or not classifiers:
+                raise ValueError("no classifiers")
+            # Store the index of class 1 so scoring needs no per-call lookup.
+            loaded = {
+                qid: (classifier, list(classifier.classes_).index(1))
+                for qid, classifier in classifiers.items()
+            }
         except Exception as exc:  # noqa: BLE001 - any unpickle/shape error is a bad artifact
             raise AdapterError(f"invalid local artifact: {exc}") from exc
-        if not isinstance(classifiers, dict) or not classifiers:
-            raise AdapterError("invalid local artifact: no classifiers")
-        if metadata.get("embedding_model") != embedding_model:
-            raise AdapterError("local artifact metadata mismatch")
         expected_version = format_model_version(embedding_model, calibrator, digest)
         if metadata.get("model_version") != expected_version:
             raise AdapterError("local artifact model_version mismatch")
 
         self.model_version = expected_version
-        self._classifiers: dict[str, Any] = classifiers
+        self._classifiers: dict[str, tuple[Any, int]] = loaded
         self._embedder: Embedder = embedder or make_embedder(embedding_model)
 
     def _score_sync(
@@ -149,10 +152,8 @@ class LocalAdapter:
         vector = self._embedder([state_text])
         out: dict[str, Decision] = {}
         for qid in questions:
-            classifier = self._classifiers[qid]
-            probabilities = classifier.predict_proba(vector)[0]
-            index = list(classifier.classes_).index(1)
-            p = float(probabilities[index])
+            classifier, index = self._classifiers[qid]
+            p = float(classifier.predict_proba(vector)[0][index])
             out[qid] = Decision(
                 label=p >= 0.5,
                 probability=p,

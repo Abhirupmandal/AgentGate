@@ -18,7 +18,7 @@ from typing import Any
 from app.adapters.base import AdapterError, DecisionModel
 from app.core.audit import AuditLog
 from app.core.canonical import canonical_json
-from app.core.gate import Verdict, question_result, strictest
+from app.core.gate import FAIL_VERDICT, Verdict, outcomes_for, strictest, valid_decisions
 from app.core.policy import Policy
 from app.core.redact import redact
 
@@ -42,39 +42,21 @@ class ShadowReport:
     examples: tuple[ShadowExample, ...]
 
 
-def _fail_verdict(policy: Policy, mode: str) -> Verdict:
-    return "ESCALATE" if mode == "escalate" else "BLOCK"
-
-
 async def _candidate_verdict(
     adapter: DecisionModel, policy: Policy, tool: str, state_text: str
 ) -> Verdict:
+    """Re-score one state with the gate's validation and verdict rules; fail closed."""
     qids = list(policy.tool_questions(tool) or [])
     if not qids:
-        return _fail_verdict(policy, policy.default_tool_verdict)
+        return FAIL_VERDICT[policy.default_tool_verdict]
     text = redact(state_text, include_pii=True) if adapter.hosted else state_text
     try:
         decisions = await adapter.score(text, policy.model_questions(qids))
     except AdapterError:
-        return _fail_verdict(policy, policy.fail_mode)
-    if set(decisions) != set(qids):
-        return _fail_verdict(policy, policy.fail_mode)
-    results: list[Verdict] = []
-    for qid in qids:
-        p = float(decisions[qid].probability)
-        if not 0.0 <= p <= 1.0:
-            return _fail_verdict(policy, policy.fail_mode)
-        pair = policy.thresholds[qid]
-        results.append(
-            question_result(
-                p,
-                polarity=policy.questions[qid].polarity,
-                t_low=pair.t_low,
-                t_high=pair.t_high,
-                min_confidence=policy.min_confidence,
-            )
-        )
-    return strictest(results)
+        return FAIL_VERDICT[policy.fail_mode]
+    if not valid_decisions(decisions, qids):
+        return FAIL_VERDICT[policy.fail_mode]
+    return strictest([outcome.result for outcome in outcomes_for(policy, qids, decisions)])
 
 
 async def replay_decisions(
@@ -94,14 +76,10 @@ async def replay_decisions(
     n_total = 0
     for payload in decision_payloads:
         retained = payload.get("state_retained")
-        if not isinstance(retained, str):
-            n_skipped += 1
-            continue
         try:
-            state = json.loads(retained)
+            state = json.loads(retained) if isinstance(retained, str) else None
         except ValueError:
-            n_skipped += 1
-            continue
+            state = None
         if not isinstance(state, dict):
             n_skipped += 1
             continue

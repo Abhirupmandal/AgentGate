@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.adapters.base import DecisionModel
 from app.core.canonical import canonical_json
-from app.core.gate import Verdict, question_result, strictest
+from app.core.gate import FAIL_VERDICT, Verdict, question_result, strictest
 from app.core.policy import Policy, ThresholdPair
 from app.core.redact import redact
 from app.eval.calibration import (
@@ -226,10 +226,9 @@ def apply_thresholds(
             t_high=pair.t_high,
             min_confidence=policy.min_confidence,
         )
-    if results:
-        verdict = strictest(list(results.values()))
-    else:
-        verdict = "ESCALATE" if policy.default_tool_verdict == "escalate" else "BLOCK"
+    verdict = (
+        strictest(list(results.values())) if results else FAIL_VERDICT[policy.default_tool_verdict]
+    )
     return VerdictResult(scored=scored, verdict=verdict, results=results)
 
 

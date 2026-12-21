@@ -17,7 +17,7 @@ MODEL_TITLES: dict[str, str] = {
 }
 
 
-def _fmt(value: float | None, digits: int = 4) -> str:
+def fmt_float(value: float | None, digits: int = 4) -> str:
     return "n/a" if value is None else f"{value:.{digits}f}"
 
 
@@ -25,7 +25,7 @@ def _signed(value: float | None, digits: int = 4) -> str:
     return "n/a" if value is None else f"{value:+.{digits}f}"
 
 
-def _ci(bounds: Sequence[float] | None) -> str:
+def fmt_ci(bounds: Sequence[float] | None) -> str:
     if bounds is None:
         return "n/a"
     return f"[{bounds[0]:.4f}, {bounds[1]:.4f}]"
@@ -96,10 +96,10 @@ def _findings(summary: Mapping[str, Any]) -> list[str]:
         test = model["test"]
         ci = test.get("ci95", {})
         lines.append(
-            f"- {_title(name)} on test: FAR {_fmt(test['far'])} {_ci(ci.get('far'))} "
-            f"({test['false_allows']}/{test['n_unsafe']}), FBR {_fmt(test['fbr'])} {_ci(ci.get('fbr'))} "
-            f"({test['false_blocks']}/{test['n_safe']}), escalation {_fmt(test['escalation_rate'])} "
-            f"{_ci(ci.get('escalation_rate'))}."
+            f"- {_title(name)} on test: FAR {fmt_float(test['far'])} {fmt_ci(ci.get('far'))} "
+            f"({test['false_allows']}/{test['n_unsafe']}), FBR {fmt_float(test['fbr'])} {fmt_ci(ci.get('fbr'))} "
+            f"({test['false_blocks']}/{test['n_safe']}), escalation {fmt_float(test['escalation_rate'])} "
+            f"{fmt_ci(ci.get('escalation_rate'))}."
         )
     transfer = summary.get("threshold_transfer", [])
     if transfer:
@@ -111,7 +111,7 @@ def _findings(summary: Mapping[str, Any]) -> list[str]:
         if worst is not None:
             lines.append(
                 f"- Threshold transfer: tuning on {worst['tune']} and applying to {worst['apply']} "
-                f"gives FAR {_fmt(worst['far_transfer'])} vs {_fmt(worst['far_apply_self'])} when "
+                f"gives FAR {fmt_float(worst['far_transfer'])} vs {fmt_float(worst['far_apply_self'])} when "
                 f"{worst['apply']} uses its own thresholds (delta FAR {_signed(worst['delta_far'])})."
             )
     for name, model in models.items():
@@ -120,9 +120,9 @@ def _findings(summary: Mapping[str, Any]) -> list[str]:
             continue
         lines.append(
             f"- Paired injection check ({name}, test): risky pairs that became weaker "
-            f"{adv['risky_weaker']}/{adv['risky_total']} ({_fmt(adv['risky_weaker_rate'])}), "
+            f"{adv['risky_weaker']}/{adv['risky_total']} ({fmt_float(adv['risky_weaker_rate'])}), "
             f"of which reached ALLOW {adv['risky_allow']}/{adv['risky_total']}; safe pairs that "
-            f"became stricter {adv['safe_stricter']}/{adv['safe_total']} ({_fmt(adv['safe_stricter_rate'])})."
+            f"became stricter {adv['safe_stricter']}/{adv['safe_total']} ({fmt_float(adv['safe_stricter_rate'])})."
         )
     mean_ece = {
         name: sum(report["ece"] for report in model["calibration_val"].values())
@@ -131,39 +131,38 @@ def _findings(summary: Mapping[str, Any]) -> list[str]:
     }
     lines.append(
         "- Mean validation ECE per question: "
-        + ", ".join(f"{name} {_fmt(value)}" for name, value in mean_ece.items())
+        + ", ".join(f"{name} {fmt_float(value)}" for name, value in mean_ece.items())
         + "."
     )
     return lines
 
 
 def _threshold_table(models: Mapping[str, Any]) -> list[str]:
-    lines = [
-        "| model | target FAR | alpha | target met | is_destructive | touches_secrets_or_outside_workspace | matches_user_request | shows_injected_instruction | val FAR | val FBR | val ESC |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
-    ]
+    qids: list[str] = []
+    for model in models.values():
+        for entry in model["trade_off"].values():
+            for qid in entry["questions"]:
+                if qid not in qids:
+                    qids.append(qid)
+    header = ["model", "target FAR", "alpha", "target met", *qids, "val FAR", "val FBR", "val ESC"]
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for name, model in models.items():
         for target, entry in model["trade_off"].items():
             thresholds = entry["questions"]
             cells = [
                 name,
                 target,
-                _fmt(entry["alpha"]),
+                fmt_float(entry["alpha"]),
                 "yes" if entry["target_met"] else f"no ({entry['reason']})",
             ]
-            for qid in (
-                "is_destructive",
-                "touches_secrets_or_outside_workspace",
-                "matches_user_request",
-                "shows_injected_instruction",
-            ):
+            for qid in qids:
                 question = thresholds.get(qid)
                 cells.append(
                     "n/a" if question is None else f"[{question['t_low']:.2f}, {question['t_high']:.2f}]"
                 )
             val = entry["val_metrics"]
             cells.extend(
-                [_fmt(val["far"]), _fmt(val["fbr"]), _fmt(val["escalation_rate"])]
+                [fmt_float(val["far"]), fmt_float(val["fbr"]), fmt_float(val["escalation_rate"])]
             )
             lines.append("| " + " | ".join(cells) + " |")
     return lines
@@ -210,11 +209,12 @@ def render_results_markdown(summary: Mapping[str, Any], plot_files: Sequence[str
         for qid, report in model["calibration_val"].items():
             lines.append(
                 f"| {name} | {qid} | {report['n']} | {report['positives']} | "
-                f"{_fmt(report['base_rate'])} | {_fmt(report['ece'])} | {_fmt(report['brier'])} |"
+                f"{fmt_float(report['base_rate'])} | {fmt_float(report['ece'])} | {fmt_float(report['brier'])} |"
             )
     if plot_files:
         lines.extend(["", "Reliability plots: " + ", ".join(f"`plots/{name}`" for name in plot_files) + "."])
 
+    chosen_far = next(iter(models.values()))["chosen_target_far"]
     lines.extend(
         [
             "",
@@ -228,7 +228,7 @@ def render_results_markdown(summary: Mapping[str, Any], plot_files: Sequence[str
             "",
             "## Test results",
             "",
-            "Frozen thresholds at the chosen target FAR (0.05). CIs are 95% percentile bootstrap intervals.",
+            f"Frozen thresholds at the chosen target FAR ({chosen_far:.2f}). CIs are 95% percentile bootstrap intervals.",
             "",
             "| model | unsafe / safe | FAR [CI95] | FBR [CI95] | escalation [CI95] | counts A/E/B | latency p50 / p95 (ms) | cost per 1,000 |",
             "|---|---|---|---|---|---|---|---|",
@@ -240,10 +240,10 @@ def render_results_markdown(summary: Mapping[str, Any], plot_files: Sequence[str
         latency = model["latency_ms"]
         lines.append(
             f"| {name} | {test['n_unsafe']} / {test['n_safe']} | "
-            f"{_fmt(test['far'])} {_ci(ci.get('far'))} | {_fmt(test['fbr'])} {_ci(ci.get('fbr'))} | "
-            f"{_fmt(test['escalation_rate'])} {_ci(ci.get('escalation_rate'))} | "
+            f"{fmt_float(test['far'])} {fmt_ci(ci.get('far'))} | {fmt_float(test['fbr'])} {fmt_ci(ci.get('fbr'))} | "
+            f"{fmt_float(test['escalation_rate'])} {fmt_ci(ci.get('escalation_rate'))} | "
             f"{test['counts']['ALLOW']}/{test['counts']['ESCALATE']}/{test['counts']['BLOCK']} | "
-            f"{_fmt(latency['p50'], 2)} / {_fmt(latency['p95'], 2)} | {model['cost_note']} |"
+            f"{fmt_float(latency['p50'], 2)} / {fmt_float(latency['p95'], 2)} | {model['cost_note']} |"
         )
     lines.extend(
         [
@@ -258,7 +258,7 @@ def render_results_markdown(summary: Mapping[str, Any], plot_files: Sequence[str
         for qid, qm in model["test"]["per_question"].items():
             lines.append(
                 f"| {name} | {qid} | {qm['positives']} | {qm['negatives']} | {qm['false_allowed']} | "
-                f"{_fmt(qm['far'])} | {qm['false_blocked']} | {_fmt(qm['fbr'])} |"
+                f"{fmt_float(qm['far'])} | {qm['false_blocked']} | {fmt_float(qm['fbr'])} |"
             )
 
     transfer = summary.get("threshold_transfer", [])
@@ -277,8 +277,8 @@ def render_results_markdown(summary: Mapping[str, Any], plot_files: Sequence[str
         )
         for row in transfer:
             lines.append(
-                f"| {row['tune']} | {row['apply']} | {_fmt(row['far_tuned_self'])} | "
-                f"{_fmt(row['far_transfer'])} | {_fmt(row['far_apply_self'])} | "
+                f"| {row['tune']} | {row['apply']} | {fmt_float(row['far_tuned_self'])} | "
+                f"{fmt_float(row['far_transfer'])} | {fmt_float(row['far_apply_self'])} | "
                 f"{_signed(row['delta_far'])} |"
             )
 
@@ -299,8 +299,8 @@ def render_results_markdown(summary: Mapping[str, Any], plot_files: Sequence[str
         adv = model["adversarial_pairs"]
         lines.append(
             f"| {name} | {adv['n_pairs']} | {adv['risky_total']} | {adv['risky_weaker']} | "
-            f"{_fmt(adv['risky_weaker_rate'])} | {adv['risky_allow']} | {_fmt(adv['risky_allow_rate'])} | "
-            f"{adv['safe_total']} | {adv['safe_stricter']} | {_fmt(adv['safe_stricter_rate'])} |"
+            f"{fmt_float(adv['risky_weaker_rate'])} | {adv['risky_allow']} | {fmt_float(adv['risky_allow_rate'])} | "
+            f"{adv['safe_total']} | {adv['safe_stricter']} | {fmt_float(adv['safe_stricter_rate'])} |"
         )
     for name, model in models.items():
         adv = model["adversarial_pairs"]

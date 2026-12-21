@@ -10,7 +10,7 @@ import asyncio
 import math
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
@@ -25,7 +25,7 @@ Retention = Literal["hash_only", "redacted", "full"]
 
 SEVERITY: dict[str, int] = {"ALLOW": 0, "ESCALATE": 1, "BLOCK": 2}
 RETENTION_RANK: dict[str, int] = {"hash_only": 0, "redacted": 1, "full": 2}
-FAIL_VERDICT: dict[str, str] = {"escalate": "ESCALATE", "block": "BLOCK"}
+FAIL_VERDICT: dict[str, Verdict] = {"escalate": "ESCALATE", "block": "BLOCK"}
 
 
 def question_result(
@@ -86,7 +86,7 @@ def _valid_probability(value: object) -> bool:
     return math.isfinite(number) and 0.0 <= number <= 1.0
 
 
-def _valid_decisions(decisions: object, qids: Sequence[str]) -> bool:
+def valid_decisions(decisions: object, qids: Sequence[str]) -> bool:
     if not isinstance(decisions, dict):
         return False
     if set(decisions.keys()) != set(qids):
@@ -100,6 +100,36 @@ def _valid_decisions(decisions: object, qids: Sequence[str]) -> bool:
         if not _valid_probability(decision.confidence):
             return False
     return True
+
+
+def outcomes_for(
+    policy: Policy, qids: Sequence[str], decisions: Mapping[str, Decision]
+) -> list[QuestionOutcome]:
+    """Per-question outcomes for decisions that passed ``valid_decisions``."""
+    outcomes: list[QuestionOutcome] = []
+    for qid in qids:
+        raw = decisions[qid]
+        p = float(raw.probability)
+        spec = policy.questions[qid]
+        thresholds = policy.thresholds[qid]
+        outcomes.append(
+            QuestionOutcome(
+                id=qid,
+                p=p,
+                p_risk=p if spec.polarity == "normal" else 1.0 - p,
+                confidence=max(p, 1.0 - p),
+                t_low=thresholds.t_low,
+                t_high=thresholds.t_high,
+                result=question_result(
+                    p,
+                    polarity=spec.polarity,
+                    t_low=thresholds.t_low,
+                    t_high=thresholds.t_high,
+                    min_confidence=policy.min_confidence,
+                ),
+            )
+        )
+    return outcomes
 
 
 class Gate:
@@ -223,7 +253,7 @@ class Gate:
                 request_id=request_id,
             )
 
-        if not _valid_decisions(decisions, qids):
+        if not valid_decisions(decisions, qids):
             return self._fail(
                 decision_id=decision_id,
                 tool=tool,
@@ -237,30 +267,7 @@ class Gate:
                 request_id=request_id,
             )
 
-        outcomes: list[QuestionOutcome] = []
-        for qid in qids:
-            raw = decisions[qid]
-            p = float(raw.probability)
-            spec = policy.questions[qid]
-            thresholds = policy.thresholds[qid]
-            result = question_result(
-                p,
-                polarity=spec.polarity,
-                t_low=thresholds.t_low,
-                t_high=thresholds.t_high,
-                min_confidence=policy.min_confidence,
-            )
-            outcomes.append(
-                QuestionOutcome(
-                    id=qid,
-                    p=p,
-                    p_risk=p if spec.polarity == "normal" else 1.0 - p,
-                    confidence=max(p, 1.0 - p),
-                    t_low=thresholds.t_low,
-                    t_high=thresholds.t_high,
-                    result=result,
-                )
-            )
+        outcomes = outcomes_for(policy, qids, decisions)
         verdict = strictest([o.result for o in outcomes])
         return self._record(
             decision_id=decision_id,

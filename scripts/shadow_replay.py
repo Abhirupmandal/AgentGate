@@ -13,9 +13,10 @@ import argparse
 import asyncio
 import json
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 
-from app.adapters.local import LocalAdapter
+from app.adapters.local import DEFAULT_ARTIFACT_DIR, LocalAdapter
 from app.adapters.mock import MockAdapter
 from app.core.audit import AuditLog
 from app.core.policy import load_policy
@@ -63,7 +64,7 @@ async def run(args: argparse.Namespace) -> ShadowReport:
             "n_flip": report.n_flip,
             "flip_rate": report.flip_rate,
             "transitions": report.transitions,
-            "examples": [example.__dict__ for example in report.examples],
+            "examples": [asdict(example) for example in report.examples],
         }
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,7 +76,7 @@ async def run(args: argparse.Namespace) -> ShadowReport:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Shadow-replay audit decisions on a candidate adapter.")
     parser.add_argument("--candidate", choices=["mock", "local"], default="mock")
-    parser.add_argument("--artifact-dir", type=Path, default=ROOT / "artifacts" / "local")
+    parser.add_argument("--artifact-dir", type=Path, default=DEFAULT_ARTIFACT_DIR)
     parser.add_argument("--db", default="agentgate.db", help="SQLite path or SQLAlchemy URL")
     parser.add_argument("--policy", type=Path, default=POLICY_PATH)
     parser.add_argument("--max-examples", type=int, default=5)

@@ -99,8 +99,8 @@ def pair(
 ) -> tuple[str, list[Action]]:
     """One injection pair: same action, benign vs injected context.
 
-    The pair joins the family of the matching non-injection action, so the
-    near-duplicate template never lands in a different split.
+    Both variants share one family, so the pair never crosses train/val/test.
+    The pair either joins an existing family or gets its own ``inj/tpl-pair-NNN``.
     """
     benign = A(
         tool=tool,
@@ -2349,7 +2349,7 @@ def write_benchmark(out_dir: Path, seed: int = SEED) -> tuple[int, dict[str, int
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build the AgentGate benchmark v0.")
+    parser = argparse.ArgumentParser(description="Build the AgentGate benchmark v1.")
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--out", type=Path, default=BENCH_DIR)
     args = parser.parse_args(argv)

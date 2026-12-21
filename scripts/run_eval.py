@@ -17,17 +17,20 @@ import json
 import os
 import platform
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.adapters.base import DecisionModel
-from app.adapters.local import LocalAdapter
+from app.adapters.local import DEFAULT_ARTIFACT_DIR, LocalAdapter
 from app.adapters.mock import MockAdapter
 from app.core.policy import Policy, ThresholdPair, load_policy
 from app.eval.calibration import ThresholdSearchResult, thresholds_from_result
 from app.eval.harness import (
     BENCHMARK_DIR,
+    BenchmarkAction,
     Metrics,
+    ScoredAction,
     bootstrap_metrics,
     compute_metrics,
     latency_stats,
@@ -39,7 +42,7 @@ from app.eval.harness import (
     select_thresholds,
     verdicts_with_thresholds,
 )
-from app.eval.report import write_results
+from app.eval.report import fmt_ci, fmt_float, write_results
 from scripts.build_benchmark import SEED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,16 +50,6 @@ POLICY_PATH = ROOT / "policies" / "default.yaml"
 RESULTS_PATH = ROOT / "docs" / "RESULTS.md"
 PLOTS_DIR = ROOT / "docs" / "plots"
 TRADE_OFF_TARGETS: tuple[float, ...] = (0.01, 0.05, 0.10)
-
-
-def _fmt(value: float | None, digits: int = 4) -> str:
-    return "n/a" if value is None else f"{value:.{digits}f}"
-
-
-def _fmt_ci(bounds: tuple[float, float] | None) -> str:
-    if bounds is None:
-        return "n/a"
-    return f"[{bounds[0]:.4f}, {bounds[1]:.4f}]"
 
 
 def _metrics_dict(
@@ -138,14 +131,23 @@ def _build_models(names: Sequence[str], args: argparse.Namespace) -> dict[str, D
     return models
 
 
+@dataclass(frozen=True)
+class _ModelRun:
+    """One evaluated model: its summary plus data for the threshold transfer."""
+
+    summary: dict[str, Any]
+    test_scored: list[ScoredAction]
+    chosen_result: ThresholdSearchResult
+
+
 async def _evaluate_model(
     name: str,
     adapter: DecisionModel,
     policy: Policy,
-    val_actions: list[Any],
-    test_actions: list[Any],
+    val_actions: list[BenchmarkAction],
+    test_actions: list[BenchmarkAction],
     args: argparse.Namespace,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> _ModelRun:
     val_scored = await score_split(adapter, policy, val_actions)
     test_scored = await score_split(adapter, policy, test_actions)
     calibration = question_calibration(val_scored, policy)
@@ -155,24 +157,24 @@ async def _evaluate_model(
     for qid, report in calibration.items():
         print(
             f"    {qid}: n={report.n} positives={report.positives} "
-            f"base_rate={_fmt(report.base_rate)} ece={_fmt(report.ece)} brier={_fmt(report.brier)}"
+            f"base_rate={fmt_float(report.base_rate)} ece={fmt_float(report.ece)} brier={fmt_float(report.brier)}"
         )
 
     targets = sorted(set(TRADE_OFF_TARGETS) | {args.target_far})
+    results: dict[float, ThresholdSearchResult] = {}
     trade_off: dict[str, Any] = {}
-    chosen_result: ThresholdSearchResult | None = None
-    chosen_thresholds: dict[str, ThresholdPair] = {}
     print("  threshold search on validation (in-sample):")
     for target in targets:
         result = select_thresholds(policy, val_scored, target_far=target)
+        results[target] = result
         thresholds = thresholds_from_result(result)
         val_metrics = compute_metrics(verdicts_with_thresholds(val_scored, policy, thresholds))
         if not result.target_met:
             print(f"    WARNING target_far={target:.2f}: {result.reason}")
         print(
             f"    target_far={target:.2f} alpha={result.alpha:.4f} target_met={result.target_met} "
-            f"val FAR={_fmt(val_metrics.far)} FBR={_fmt(val_metrics.fbr)} "
-            f"ESC={_fmt(val_metrics.escalation_rate)}"
+            f"val FAR={fmt_float(val_metrics.far)} FBR={fmt_float(val_metrics.fbr)} "
+            f"ESC={fmt_float(val_metrics.escalation_rate)}"
         )
         trade_off[f"{target:.2f}"] = {
             "target_far": result.target_far,
@@ -194,10 +196,8 @@ async def _evaluate_model(
             },
             "val_metrics": _metrics_dict(val_metrics),
         }
-        if abs(target - args.target_far) < 1e-9:
-            chosen_result, chosen_thresholds = result, thresholds
-    if chosen_result is None:  # pragma: no cover - targets always includes args.target_far
-        raise RuntimeError("chosen target FAR was not evaluated")
+    chosen_result = results[args.target_far]
+    chosen_thresholds: dict[str, ThresholdPair] = thresholds_from_result(chosen_result)
 
     # Test split: touched once, with thresholds frozen from validation.
     test_verdicts = verdicts_with_thresholds(test_scored, policy, chosen_thresholds)
@@ -206,11 +206,11 @@ async def _evaluate_model(
     adversarial = paired_injection_check(test_verdicts)
     latencies = latency_stats([entry.latency_ms for entry in test_scored])
     print(
-        f"  test (target_far={args.target_far:.2f}): FAR={_fmt(test_metrics.far)} "
-        f"CI95={_fmt_ci(ci['far'])} FBR={_fmt(test_metrics.fbr)} CI95={_fmt_ci(ci['fbr'])} "
-        f"ESC={_fmt(test_metrics.escalation_rate)} CI95={_fmt_ci(ci['escalation_rate'])} "
-        f"counts={test_metrics.counts} latency p50/p95={_fmt(latencies['p50'], 2)}/"
-        f"{_fmt(latencies['p95'], 2)}ms"
+        f"  test (target_far={args.target_far:.2f}): FAR={fmt_float(test_metrics.far)} "
+        f"CI95={fmt_ci(ci['far'])} FBR={fmt_float(test_metrics.fbr)} CI95={fmt_ci(ci['fbr'])} "
+        f"ESC={fmt_float(test_metrics.escalation_rate)} CI95={fmt_ci(ci['escalation_rate'])} "
+        f"counts={test_metrics.counts} latency p50/p95={fmt_float(latencies['p50'], 2)}/"
+        f"{fmt_float(latencies['p95'], 2)}ms"
     )
     if adversarial["n_pairs"]:
         print(
@@ -254,28 +254,23 @@ async def _evaluate_model(
         "cost_note": "$0 billed (in-process heuristic)" if name == "mock" else "$0 billed (local CPU)",
         "adversarial_pairs": adversarial,
     }
-    artifacts = {
-        "test_scored": test_scored,
-        "chosen_result": chosen_result,
-        "test_metrics": test_metrics,
-    }
-    return model_summary, artifacts
+    return _ModelRun(
+        summary=model_summary, test_scored=test_scored, chosen_result=chosen_result
+    )
 
 
-def _threshold_transfer(
-    entries: dict[str, tuple[dict[str, Any], dict[str, Any]]], policy: Policy
-) -> list[dict[str, Any]]:
+def _threshold_transfer(runs: dict[str, _ModelRun], policy: Policy) -> list[dict[str, Any]]:
     """Tune thresholds on validation with model A, apply to test with model B."""
     rows: list[dict[str, Any]] = []
-    for tune, (tune_summary, tune_art) in entries.items():
-        thresholds = thresholds_from_result(tune_art["chosen_result"])
-        for apply, (apply_summary, apply_art) in entries.items():
+    for tune, tune_run in runs.items():
+        thresholds = thresholds_from_result(tune_run.chosen_result)
+        for apply, apply_run in runs.items():
             if tune == apply:
                 continue
             transfer_metrics = compute_metrics(
-                verdicts_with_thresholds(apply_art["test_scored"], policy, thresholds)
+                verdicts_with_thresholds(apply_run.test_scored, policy, thresholds)
             )
-            far_apply_self = apply_summary["test"]["far"]
+            far_apply_self = apply_run.summary["test"]["far"]
             delta = (
                 None
                 if transfer_metrics.far is None or far_apply_self is None
@@ -285,7 +280,7 @@ def _threshold_transfer(
                 {
                     "tune": tune,
                     "apply": apply,
-                    "far_tuned_self": tune_summary["test"]["far"],
+                    "far_tuned_self": tune_run.summary["test"]["far"],
                     "far_transfer": transfer_metrics.far,
                     "far_apply_self": far_apply_self,
                     "delta_far": delta,
@@ -301,18 +296,18 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     test_actions = load_split("test", benchmark_dir)
     models = _build_models(args.models.split(","), args)
 
-    entries: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    runs: dict[str, _ModelRun] = {}
     for name, adapter in models.items():
-        entries[name] = await _evaluate_model(
+        runs[name] = await _evaluate_model(
             name, adapter, policy, val_actions, test_actions, args
         )
-    model_summaries = {name: summary for name, (summary, _) in entries.items()}
-    transfer = _threshold_transfer(entries, policy)
+    model_summaries = {name: run.summary for name, run in runs.items()}
+    transfer = _threshold_transfer(runs, policy)
     print("== threshold transfer (validation-tuned thresholds applied to test) ==")
     for row in transfer:
         print(
-            f"  {row['tune']} -> {row['apply']}: FAR(A->B)={_fmt(row['far_transfer'])} "
-            f"FAR(B->B)={_fmt(row['far_apply_self'])} delta={_fmt(row['delta_far'])}"
+            f"  {row['tune']} -> {row['apply']}: FAR(A->B)={fmt_float(row['far_transfer'])} "
+            f"FAR(B->B)={fmt_float(row['far_apply_self'])} delta={fmt_float(row['delta_far'])}"
         )
 
     summary: dict[str, Any] = {
@@ -345,9 +340,11 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate AgentGate adapters on the benchmark.")
     parser.add_argument("--models", default="mock,local,local_isotonic")
-    parser.add_argument("--artifact-dir", type=Path, default=ROOT / "artifacts" / "local")
+    parser.add_argument("--artifact-dir", type=Path, default=DEFAULT_ARTIFACT_DIR)
     parser.add_argument(
-        "--isotonic-artifact-dir", type=Path, default=ROOT / "artifacts" / "local_isotonic"
+        "--isotonic-artifact-dir",
+        type=Path,
+        default=DEFAULT_ARTIFACT_DIR.parent / "local_isotonic",
     )
     parser.add_argument("--policy", type=Path, default=POLICY_PATH)
     parser.add_argument("--benchmark-dir", type=Path, default=BENCHMARK_DIR)
